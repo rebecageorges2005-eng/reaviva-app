@@ -16,6 +16,7 @@ const { router: authRouter, requireAuth, verifyToken } = require("./routes/auth"
 const { router: progressRouter } = require("./routes/progress");
 const journalRouter = require("./routes/journal");
 const { router: billingRouter, webhookHandler, paypalConfigured } = require("./routes/billing");
+const { router: playBillingRouter, playConfigured } = require("./routes/play-billing");
 const { router: adminRouter } = require("./routes/admin");
 const { router: communityRouter, processDueReposts } = require("./routes/community");
 const { router: topicsRouter } = require("./routes/topics");
@@ -129,6 +130,7 @@ app.get("/api/me", requireAuth, (req, res) => {
 app.use("/api/progress", progressRouter);
 app.use("/api/journal", journalRouter);
 app.use("/api", billingRouter); // /api/paypal/*
+app.use("/api/billing", playBillingRouter); // /api/billing/play/* (Google Play Billing)
 app.use("/api/admin", adminRouter); // /api/admin/* (solo administradores)
 app.use("/api/admin", dailyAdminRouter); // POST /api/admin/daily-notifications (solo admin)
 app.use("/api/notifications", notificationsRouter); // /api/notifications/* (avisos del usuario)
@@ -174,7 +176,7 @@ app.post("/api/messages/:id/read", requireAuth, async (req, res) => {
 });
 
 app.get("/api/health", (req, res) =>
-  res.json({ ok: true, paypal: paypalConfigured(), time: new Date().toISOString() })
+  res.json({ ok: true, paypal: paypalConfigured(), play: playConfigured(), time: new Date().toISOString() })
 );
 
 /* GET /api/config — configuración pública para el frontend.
