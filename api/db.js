@@ -1082,6 +1082,38 @@ async function migrate() {
   } catch (e) {
     console.error("[db] migración admin_reports:", e.message);
   }
+  /* Migración: compras de Google Play Billing (app Android, 27 nov 2026).
+   * play_purchases registra cada compra verificada (purchase_token UNIQUE
+   * = idempotencia: el mismo token nunca otorga dos veces). users
+   * .play_subscription_token guarda el token de la suscripción activa
+   * de Play, para retirarla al vencer si no hay PayPal ACTIVO. */
+  try {
+    await db.exec(`
+      CREATE TABLE IF NOT EXISTS play_purchases (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        product_id TEXT NOT NULL,
+        purchase_token TEXT NOT NULL UNIQUE,
+        kind TEXT NOT NULL CHECK (kind IN ('subscription','rv')),
+        status TEXT NOT NULL DEFAULT 'granted',
+        amount_usd TEXT,
+        rv_credits INTEGER NOT NULL DEFAULT 0,
+        expiry_ms INTEGER,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS idx_play_purchases_user ON play_purchases(user_id);
+    `);
+    const colsPlay = await tableCols("users");
+    if (!colsPlay.includes("play_subscription_token")) {
+      await db.exec("ALTER TABLE users ADD COLUMN play_subscription_token TEXT");
+      console.log("[db] migración: columna users.play_subscription_token agregada");
+    }
+    console.log("[db] migración: tabla play_purchases lista");
+  } catch (e) {
+    console.error("[db] migración play_purchases:", e.message);
+  }
 }
 
 /* ready: se resuelve cuando las migraciones terminan. server.js la espera
