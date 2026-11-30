@@ -40,16 +40,17 @@ async function mensajeVisible(userId, messageId, messageType) {
     // Debe existir, no estar oculto por el admin y no estar oculto por mí.
     const row = await db.get(
         `SELECT 1 FROM community_comments c
-         WHERE c.id = ? AND c.hidden = 0
+         WHERE c.id = ? AND c.hidden = 0 AND c.deleted_at IS NULL
            AND (c.msg_type = 'photo' OR c.expires_at IS NULL OR c.expires_at > datetime('now'))
            AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = ? AND h.message_id = c.id)`
       , messageId, userId);
     return !!row;
   }
-  // DM: debe ser un mensaje entre yo y el otro usuario (no expirado).
+  // DM: debe ser un mensaje entre yo y el otro usuario (no expirado ni borrado).
   const row = await db.get(
       `SELECT 1 FROM private_messages
        WHERE id = ? AND (from_user_id = ? OR to_user_id = ?)
+         AND deleted_at IS NULL
          AND (expires_at IS NULL OR expires_at > datetime('now'))`
     , messageId, userId, userId);
   return !!row;
@@ -66,7 +67,7 @@ router.post("/", requireAuth, ah(async (req, res) => {
   if (reaction !== "like" && reaction !== "dislike") {
     return res.status(400).json({ error: "Reacción inválida" });
   }
-  if (!mensajeVisible(me, messageId, messageType)) {
+  if (!(await mensajeVisible(me, messageId, messageType))) {
     return res.status(404).json({ error: "Mensaje no encontrado" });
   }
   const previa = await db.get(
@@ -90,7 +91,7 @@ router.post("/", requireAuth, ah(async (req, res) => {
     , me, messageId, messageType, reaction);
     miReaccion = reaction;
   }
-  const { likes, dislikes } = contarReacciones(messageId, messageType);
+  const { likes, dislikes } = await contarReacciones(messageId, messageType);
   res.json({ ok: true, likes, dislikes, mi_reaccion: miReaccion });
 }));
 

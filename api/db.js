@@ -431,6 +431,10 @@ async function migrate() {
       await db.exec("ALTER TABLE community_comments ADD COLUMN photo_data TEXT");
       console.log("[db] migración: columna community_comments.photo_data agregada");
     }
+    if (!cols8.includes("deleted_at")) {
+      await db.exec("ALTER TABLE community_comments ADD COLUMN deleted_at TEXT");
+      console.log("[db] migración: columna community_comments.deleted_at agregada");
+    }
   } catch (e) {
     console.error("[db] migración fotos temporales:", e.message);
   }
@@ -507,6 +511,10 @@ async function migrate() {
     if (!colsDm.includes("file_size")) {
       await db.exec("ALTER TABLE private_messages ADD COLUMN file_size INTEGER");
       console.log("[db] migración: columna private_messages.file_size agregada");
+    }
+    if (!colsDm.includes("deleted_at")) {
+      await db.exec("ALTER TABLE private_messages ADD COLUMN deleted_at TEXT");
+      console.log("[db] migración: columna private_messages.deleted_at agregada");
     }
   } catch (e) {
     console.error("[db] migración msg_type/audio_data:", e.message);

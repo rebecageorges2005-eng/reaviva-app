@@ -14,7 +14,13 @@
  *   (el frontend abre el modal de actualización a anual); el anual
  *   recibe 429 (ya tiene el plan más alto).
  * - Usuarios gratuitos no pueden usar DMs.
- * - Cada mensaje se elimina automáticamente a las 48 horas.
+ * - Cada mensaje deja de verse a las 48 horas, pero se CONSERVA en la
+ *   base de datos para el reporte del administrador (retención aprobada
+ *   30 nov 2026): el usuario solo ve los no vencidos; el admin ve todo.
+ *   Por eso NINGUNA lectura de usuario filtra por caducidad en el
+ *   DELETE (ya no existe): cada consulta lleva su propio filtro
+ *   `expires_at > datetime('now')`. Las lecturas del admin (admin.js,
+ *   admin-reports.js) NO filtran por caducidad.
  * - NUNCA se exponen nombres reales, emails, IPs ni user_ids crudos:
  *   solo iniciales + país + foto (mismas reglas que la comunidad).
  * - El admin NO ve los DMs (privacidad entre usuarios).
@@ -71,14 +77,10 @@ function soloEmojis(txt){  let t = String(txt || "").replace(/\s+/g, "");
   return sin.length === 0;
 }
 
-/* Limpieza de mensajes expirados (48h). Se ejecuta en cada lectura. */
-async function cleanupExpired() {
-  try {
-    await db.run("DELETE FROM private_messages WHERE expires_at <= datetime('now')");
-  } catch (e) {
-    /* no bloquea la petición */
-  }
-}
+/* RETENCIÓN (aprobada 30 nov 2026): los DMs vencidos YA NO se borran
+ * físicamente; se conservan para el reporte del admin. Cada lectura del
+ * lado del usuario filtra los vencidos con `expires_at > datetime('now')`
+ * (ver conversaciones, hilo, no leídos y el conteo de previos). */
 
 /* ¿Puede usar DMs? Solo usuarios con plan pagado (mensual o anual).
  * El admin cuenta como annual. */
@@ -166,7 +168,9 @@ function fechaCorta(iso) {
   if (!isMonthly && !isAnnual && req.user.is_admin !== 1) {
     const previos = await db.get(
       `SELECT COUNT(*) AS n FROM private_messages
-       WHERE (from_user_id = ? AND to_user_id = ?) OR (from_user_id = ? AND to_user_id = ?)`,
+       WHERE ((from_user_id = ? AND to_user_id = ?) OR (from_user_id = ? AND to_user_id = ?))
+         AND deleted_at IS NULL
+         AND (expires_at IS NULL OR expires_at > datetime('now'))`,
       req.user.id, toId, toId, req.user.id);
     if (!previos || !previos.n) {
       return res.status(403).json({ code: "NO_INICIAR", error: "Solo los miembros con plan pueden empezar un chat 💎" });
@@ -182,7 +186,6 @@ function fechaCorta(iso) {
   if (!chk.ok) {
     return res.status(chk.status).json({ error: chk.code, message: chk.message });
   }
-  cleanupExpired();
   /* Filtro anti-spam (mismo sistema de strikes que el chat grupal).
    * El admin está exento: publica sin restricciones.
    * Los miembros con plan SÍ pueden compartir enlaces en privado:
@@ -240,7 +243,6 @@ router.post("/voice", requireAuth, ah(async (req, res) => {
   if (!chk.ok) {
     return res.status(chk.status).json({ error: chk.code, message: chk.message });
   }
-  cleanupExpired();
   // Convertir a AAC/MP4 (suena en TODOS los navegadores; el webm/opus
   // de Chrome no se escucha en Safari/iPhone del receptor).
   const audioFinal = (await transcodeToM4a(audio)) || audio;
@@ -287,7 +289,6 @@ router.post("/photo", requireAuth, ah(async (req, res) => {
   if (!chk.ok) {
     return res.status(chk.status).json({ error: chk.code, message: chk.message });
   }
-  cleanupExpired();
   const info = await db.run(
       `INSERT INTO private_messages (from_user_id, to_user_id, text, msg_type, file_data, file_name, expires_at)
        VALUES (?, ?, '', 'photo', ?, 'foto', datetime('now', '+48 hours'))`
@@ -355,7 +356,6 @@ router.post("/file", requireAuth, ah(async (req, res) => {
   if (!chk.ok) {
     return res.status(chk.status).json({ error: chk.code, message: chk.message });
   }
-  cleanupExpired();
   const info = await db.run(
       `INSERT INTO private_messages (from_user_id, to_user_id, text, msg_type, file_data, file_name, file_size, expires_at)
        VALUES (?, ?, '', 'file', ?, ?, ?, datetime('now', '+48 hours'))`
@@ -384,7 +384,6 @@ router.post("/:uid/video-call", requireAuth, ah(async (req, res) => {
   const crypto = require("crypto");
   const roomId = "reaviva-" + crypto.randomBytes(8).toString("hex");
   const roomUrl = "https://meet.jit.si/" + roomId;
-  cleanupExpired();
   /* La invitación viaja como mensaje especial en el DM (expira en 48h igual). */
   await db.run(
     `INSERT INTO private_messages (from_user_id, to_user_id, text, msg_type, expires_at)
@@ -404,13 +403,18 @@ router.post("/delete", requireAuth, ah(async (req, res) => {
   let n = 0;
   for (const id of ids) {
     const m = await db.get(
-      "SELECT id, from_user_id, to_user_id FROM private_messages WHERE id = ?", id);
+      "SELECT id, from_user_id, to_user_id, deleted_at FROM private_messages WHERE id = ?", id);
     if (!m) continue;
     if (m.from_user_id !== req.user.id && m.to_user_id !== req.user.id) continue;
     if (m.from_user_id === req.user.id) {
-      await db.run("DELETE FROM private_messages WHERE id = ?", id);
-      await db.run("DELETE FROM message_reactions WHERE message_type = 'dm' AND message_id = ?", id);
-      await db.run("DELETE FROM dm_hidden WHERE message_id = ?", id);
+      /* SOFT-DELETE (retención aprobada 30 nov 2026): el mensaje propio
+       * ya no se borra físicamente; queda con deleted_at para el reporte
+       * del admin y desaparece de la vista de ambos usuarios. Las
+       * reactions y dm_hidden se conservan con la fila. Si ya estaba
+       * borrado, no se toca (la fecha de borrado es la primera). */
+      if (!m.deleted_at) {
+        await db.run("UPDATE private_messages SET deleted_at = datetime('now') WHERE id = ?", id);
+      }
     } else {
       await db.run("INSERT OR IGNORE INTO dm_hidden (user_id, message_id) VALUES (?, ?)", req.user.id, id);
     }
@@ -421,7 +425,6 @@ router.post("/delete", requireAuth, ah(async (req, res) => {
 
 router.get("/conversations", requireAuth, ah(async (req, res) => {
   // Lectura abierta a todos: quien no tiene plan puede RECIBIR y leer.
-  cleanupExpired();
   const me = req.user.id;
   const rows = await db.all(
       `SELECT m.id, m.from_user_id, m.to_user_id, m.text, m.msg_type, m.file_name, m.created_at, m.read_at,
@@ -429,6 +432,8 @@ router.get("/conversations", requireAuth, ah(async (req, res) => {
        FROM private_messages m
        JOIN users u ON u.id = CASE WHEN m.from_user_id = ? THEN m.to_user_id ELSE m.from_user_id END
        WHERE (m.from_user_id = ? OR m.to_user_id = ?)
+         AND m.deleted_at IS NULL
+         AND (m.expires_at IS NULL OR m.expires_at > datetime('now'))
          AND m.id NOT IN (SELECT message_id FROM dm_hidden WHERE user_id = ?)
        ORDER BY m.created_at DESC`
     , me, me, me, me);
@@ -462,15 +467,13 @@ router.get("/conversations", requireAuth, ah(async (req, res) => {
  * Todos los usuarios autenticados pueden ver su contador (los de plan
  * mensual/gratuito lo usan como aviso para actualizar a anual). */
 router.get("/unread-count", requireAuth, ah(async (req, res) => {
-  cleanupExpired();
-  const r = await db.get("SELECT COUNT(*) AS n FROM private_messages WHERE to_user_id = ? AND read_at IS NULL", req.user.id);
+  const r = await db.get("SELECT COUNT(*) AS n FROM private_messages WHERE to_user_id = ? AND read_at IS NULL AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > datetime('now'))", req.user.id);
   res.json({ count: (r && r.n) || 0 });
 }));
 
 /* GET /api/dm/:uid — mensajes con un usuario (los marca como leídos).
  * Lectura abierta a todos (recibir es gratis; enviar media es de plan). */
 router.get("/:uid", requireAuth, ah(async (req, res) => {
-  cleanupExpired();
   const me = req.user.id;
   const other = Number(req.params.uid);
   if (!other || other === me) return res.status(400).json({ error: "Conversación inválida" });
@@ -478,11 +481,13 @@ router.get("/:uid", requireAuth, ah(async (req, res) => {
       `SELECT id, from_user_id, text, msg_type, audio_data, file_data, file_name, file_size, created_at, expires_at
        FROM private_messages
        WHERE ((from_user_id = ? AND to_user_id = ?) OR (from_user_id = ? AND to_user_id = ?))
+         AND deleted_at IS NULL
+         AND (expires_at IS NULL OR expires_at > datetime('now'))
          AND id NOT IN (SELECT message_id FROM dm_hidden WHERE user_id = ?)
        ORDER BY created_at DESC, id DESC`
     , me, other, other, me, me);
   await db.run(
-    "UPDATE private_messages SET read_at = datetime('now') WHERE to_user_id = ? AND from_user_id = ? AND read_at IS NULL"
+    "UPDATE private_messages SET read_at = datetime('now') WHERE to_user_id = ? AND from_user_id = ? AND read_at IS NULL AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > datetime('now'))"
   , me, other);
   // Reacciones 👍👎: conteos por mensaje + mi reacción, en una sola consulta.
   const dmIds = msgs.map((m) => m.id);

@@ -79,6 +79,27 @@ function drawHeader(doc) {
     .moveTo(50, 62).lineTo(545, 62).stroke();
 }
 
+/* Incrusta la foto de un evento (data URL JPEG/PNG) debajo de su línea,
+ * a ancho máx 280pt (y alto máx 480pt). Si no cabe en la página actual,
+ * salta a una nueva. Si la imagen es inválida o corrupta, no se dibuja
+ * nada (queda solo el texto "Foto") y el reporte no se rompe. */
+function drawEventPhoto(doc, dataUrl) {
+  if (!dataUrl || typeof dataUrl !== "string") return;
+  const m = dataUrl.match(/^data:image\/(png|jpe?g);base64,([A-Za-z0-9+/=\s]+)$/);
+  if (!m) return;
+  try {
+    const img = doc.openImage(Buffer.from(m[2], "base64"));
+    if (!img || !img.width || !img.height) return;
+    let w = Math.min(280, img.width);
+    let h = img.height * (w / img.width);
+    if (h > 480) { h = 480; w = img.width * (h / img.height); }
+    /* Pie en y=782: el contenido debe terminar antes (margen 770). */
+    if (doc.y + h > 770) doc.addPage();
+    doc.image(img, { width: w });
+    doc.moveDown(0.3);
+  } catch (e) { /* imagen corrupta: solo el texto */ }
+}
+
 function drawFooter(doc, pageNum) {
   doc.strokeColor("#e8ddd2").lineWidth(1)
     .moveTo(50, 782).lineTo(545, 782).stroke();
@@ -178,6 +199,7 @@ function buildActivityPdf(opts) {
         for (const ev of eventos) {
           const line = fmtFechaAbs(ev.fecha) + " — " + (ev.tipo || "") + ": " + (ev.detalle || "");
           doc.text(sanitizePdfText(line).slice(0, 400), { width: 495 });
+          if (ev.foto) drawEventPhoto(doc, ev.foto);
         }
       }
       doc.moveDown(0.8);

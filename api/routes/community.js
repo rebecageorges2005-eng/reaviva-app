@@ -211,12 +211,9 @@ router.get("/", requireAuth, ah(async (req, res) => {
   markOnline(req.user.id);
   // Republicaciones automáticas pendientes de links pagados con RV.
   processDueReposts();
-  // Limpieza: borra mensajes de texto vencidos (las fotos usan su lógica de 30s).
-  try {
-    await db.run(
-      "DELETE FROM community_comments WHERE msg_type != 'photo' AND expires_at IS NOT NULL AND expires_at <= datetime('now')"
-    );
-  } catch (e) { /* no bloquea la lectura */ }
+  /* RETENCIÓN (aprobada 30 nov 2026): los mensajes de texto vencidos YA
+   * NO se borran físicamente; se conservan para el reporte del admin.
+   * La consulta de abajo ya excluye los vencidos de la vista del usuario. */
   const rows = await db.all(
       `SELECT c.id, c.user_id, c.text, c.created_at, c.msg_type, c.photo_data, c.is_promo, c.is_repost,
               CASE WHEN c.msg_type = 'photo' THEN NULL
@@ -225,6 +222,7 @@ router.get("/", requireAuth, ah(async (req, res) => {
        FROM community_comments c
        JOIN users u ON u.id = c.user_id
        WHERE c.hidden = 0
+         AND c.deleted_at IS NULL
          AND (c.msg_type = 'photo' OR c.expires_at IS NULL OR c.expires_at > datetime('now'))
          AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = ? AND h.message_id = c.id)
        ORDER BY c.created_at DESC

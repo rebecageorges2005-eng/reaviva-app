@@ -228,6 +228,21 @@ async function loadAdminReports(){
     var b2=$("#platform-counts"); if(b2) b2.innerHTML='<p style="color:#a33">Error cargando plataformas</p>';
   }
   fillReportUserSelect();
+  loadDbSize();
+}
+/* Medidor del tamaño de la base (Turso gratis = 5 GB): avisa en rojo
+ * cuando pasa del 80% para ampliar el plan o limpiar antes de que se llene. */
+async function loadDbSize(){
+  var box=$("#db-size-box"); if(!box) return;
+  try{
+    var d=await api("GET","/api/admin/db-size");
+    var pct=Number(d.percent)||0;
+    var warn=pct>=80;
+    var barColor=warn?"#c0392b":"#16a34a";
+    box.innerHTML='<p style="font-size:.9rem;margin:0">🗄️ <b>Base de datos: '+esc(String(d.mb))+' MB de 5 GB ('+esc(String(pct))+'%)</b> '+
+      (warn?'<span style="color:#c0392b;font-weight:bold">⚠️ Casi llena: hay que ampliar el plan o limpiar datos antes de que se llene.</span>':'<span style="color:var(--cocoa-soft)">Espacio libre: '+esc(String(Math.round((100-pct)*100)/100))+'%</span>')+'</p>'+
+      '<div style="height:8px;background:#eee;border-radius:4px;overflow:hidden;margin-top:6px;max-width:420px"><div style="height:100%;width:'+Math.min(pct,100)+'%;background:'+barColor+'"></div></div>';
+  }catch(e){ box.innerHTML='<p style="color:#a33">No se pudo medir la base de datos</p>'; }
 }
 async function fillReportUserSelect(){
   var users=await ensureUsersCache();
@@ -237,6 +252,31 @@ async function fillReportUserSelect(){
   }).join("");
   var dt=$("#rep-date");
   if(dt && !dt.value) dt.value=laPazTodayStr();
+}
+/* Normaliza un texto para buscar: sin tildes ni mayúsculas. */
+function normBuscar(s){ return String(s||"").normalize("NFD").replace(/[\u0300-\u036f]/g,"").toLowerCase(); }
+/* Buscador del reporte individual: filtra el selector por nombre o correo.
+ * Los usuarios ya están cargados en usersCache, así que el filtro es en el
+ * cliente (sin ir al servidor). Solo en Reportes. */
+function filterRepUsers(){
+  var inp=$("#rep-search"); var q=normBuscar(inp?inp.value:"");
+  var sel=$("#rep-user"); if(!sel) return;
+  var info=$("#rep-search-info");
+  var prev=sel.value;
+  var users=usersCache||[];
+  var opt=function(u){ return '<option value="'+u.id+'">'+esc(u.nombre||u.email)+' ('+esc(u.email||"")+')</option>'; };
+  if(!q){
+    sel.innerHTML='<option value="">Elige un usuario…</option>'+users.map(opt).join("");
+    if(prev) sel.value=prev;
+    if(info) info.textContent="";
+    return;
+  }
+  var m=users.filter(function(u){
+    return normBuscar(u.nombre||"").indexOf(q)>=0 || normBuscar(u.email||"").indexOf(q)>=0;
+  });
+  sel.innerHTML=m.length?m.map(opt).join(""):'<option value="">Sin resultados</option>';
+  if(prev && m.some(function(u){ return String(u.id)===String(prev); })) sel.value=prev;
+  if(info) info.textContent=m.length?(m.length+" usuario(s) encontrado(s)"):"Ningún usuario coincide: revisa el nombre o el correo";
 }
 async function loadActivityPreview(){
   var per=($("#rep-period")||{}).value||"month";
@@ -583,6 +623,7 @@ async function render(){
       '<h2 class="sec">📄 Reportes (actividad y descargas)</h2>'+
       '<div class="block">'+
       '<p style="font-size:.85rem;color:var(--cocoa-soft);margin-bottom:10px">Descargas por plataforma y actividad de los usuarios. Los PDF llevan el logo de Reaviva arriba y «ING Georges Myson Jean Baptiste» al pie de cada hoja.</p>'+
+      '<div id="db-size-box" style="margin-bottom:10px"><p style="color:var(--cocoa-soft)">Cargando tamaño de la base…</p></div>'+
       '<h4>📱 Descargas por plataforma</h4>'+
       '<div id="platform-counts" style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0"><p style="color:var(--cocoa-soft)">Cargando…</p></div>'+
       '<div class="scroll-box small"><table><thead><tr><th>Usuario</th><th>País</th><th>Plataforma</th><th>Última conexión</th></tr></thead><tbody id="platform-body"><tr><td colspan="4">Cargando…</td></tr></tbody></table></div>'+
@@ -593,11 +634,13 @@ async function render(){
       '<div id="rep-summary" style="margin-top:8px"></div>'+
       '<h4 style="margin-top:18px">👤 Reporte individual (usuario y conversación)</h4>'+
       '<p style="font-size:.85rem;color:var(--cocoa-soft);margin-bottom:8px">Elige un usuario y una fecha: el PDF de usuario trae toda su actividad ese día; el PDF de conversación trae sus DMs y mensajes de comunidad.</p>'+
-      '<div class="toolbar"><select id="rep-user" class="field" style="min-width:220px"><option value="">Elige un usuario…</option></select> '+
+      '<div class="toolbar"><input id="rep-search" class="field" placeholder="🔍 Buscar usuario por nombre o correo…" oninput="filterRepUsers()" style="max-width:320px"> '+
+      '<select id="rep-user" class="field" style="min-width:220px"><option value="">Elige un usuario…</option></select> '+
       '<input id="rep-date" type="date" class="field"> '+
       '<button class="btn" onclick="loadUserReport()">Ver</button> '+
       '<button class="btn" onclick="downloadUserPdf()">⬇️ PDF usuario</button> '+
       '<button class="btn" onclick="downloadConversationPdf()">⬇️ PDF conversación</button></div>'+
+      '<small id="rep-search-info" style="display:block;color:var(--cocoa-soft);margin:4px 0 8px"></small>'+
       '<div id="rep-user-result" style="margin-top:8px"></div>'+
       '</div>'+
       '<h2 class="sec">📬 Correo masivo</h2>'+
@@ -1142,7 +1185,8 @@ function userTabContent(u){
     '<div id="live-chat-box"></div>';
     if(!c.mensajes.length) html+='<p style="color:var(--cocoa-soft)">No publicó mensajes.</p>';
     html+=c.mensajes.map(function(m){
-      return '<div class="cmsg"><div class="cd">'+esc(m.fecha)+(m.oculto?' · <b>🚫 OCULTO</b>':'')+'</div>'+esc(m.texto)+'</div>';
+      var img=(m.tipo==="photo"&&m.foto)?'<br><img src="'+esc(m.foto)+'" style="max-width:200px;border-radius:8px" alt="Foto">':"";
+      return '<div class="cmsg"><div class="cd">'+esc(m.fecha)+(m.oculto?' · <b>🚫 OCULTO</b>':'')+(m.eliminadoEl?' · 🗑️ Eliminado el '+esc(m.eliminadoEl):'')+'</div>'+esc(m.texto)+img+'</div>';
     }).join("");
     html+='<h4 style="margin-top:16px">🏷️ Temas creados ('+(c.temas||[]).length+')</h4>';
     if(!(c.temas||[]).length) html+='<p style="color:var(--cocoa-soft)">No creó temas.</p>';
@@ -1375,11 +1419,14 @@ function toggleDmConv(uid,i){
   if(open){ box.style.display="none"; if(arrow) arrow.textContent="▶"; return; }
   box.innerHTML=conv.mensajes.map(function(m){
     var mine=m.de==="usuario";
+    var cuerpo=(m.tipo==="photo"&&m.foto)
+      ? '<img src="'+esc(m.foto)+'" style="max-width:200px;border-radius:8px" alt="Foto">'
+      : esc(m.texto);
     return '<div style="margin:6px 0;padding:8px 10px;border-radius:10px;max-width:85%;'+
       (mine?'margin-left:auto;background:#dbeafe;text-align:right':'background:#f3f4f6')+'">'+
       '<div style="font-size:.75rem;color:var(--cocoa-soft)">'+(mine?'👤 usuario':'👥 '+esc(conv.nombre))+' · '+esc(m.fecha)+
-      (m.leido?' · ✅ leído':'')+(m.expirado?' · ⏰ expirado':'')+'</div>'+
-      '<div style="font-size:.9rem;margin-top:2px">'+esc(m.texto)+'</div></div>';
+      (m.leido?' · ✅ leído':'')+(m.expirado?' · ⏰ expirado':'')+(m.eliminadoEl?' · 🗑️ Eliminado el '+esc(m.eliminadoEl):'')+'</div>'+
+      '<div style="font-size:.9rem;margin-top:2px">'+cuerpo+'</div></div>';
   }).join("");
   box.style.display=""; if(arrow) arrow.textContent="▼";
 }
@@ -1401,9 +1448,10 @@ async function loadLiveChat(){
       '<button class="btn btn-sm btn-ghost" onclick="loadLiveChat()">🔄 Actualizar</button></div>'+
       '<div style="max-height:400px;overflow-y:auto;border:1px solid var(--border,#eee);border-radius:10px;padding:10px">'+
       msgs.map(function(m){
+        var img=(m.tipo==="photo"&&m.foto)?'<br><img src="'+esc(m.foto)+'" style="max-width:200px;border-radius:8px" alt="Foto">':"";
         return '<div class="cmsg"'+(m.oculto?' style="border-left:3px solid #dc2626;opacity:.7"':'')+'>'+
         '<div class="cd"><b>'+esc(m.nombre)+'</b>'+(m.esAdmin?' 👑':'')+' · '+esc(m.fecha)+
-        (m.oculto?' · <b>🚫 OCULTO</b>':'')+'</div>'+esc(m.texto)+'</div>';
+        (m.oculto?' · <b>🚫 OCULTO</b>':'')+(m.eliminadoEl?' · 🗑️ Eliminado el '+esc(m.eliminadoEl):'')+'</div>'+esc(m.texto)+img+'</div>';
       }).join("")+'</div>';
   }catch(e){
     box.innerHTML='<p style="color:#991b1b">Error: '+esc(e.message)+'</p>';
@@ -1591,8 +1639,9 @@ async function loadCommunity(){
     '<p style="font-size:.85rem;color:var(--cocoa-soft);margin-bottom:8px"><span class="live-dot"></span>En vivo · '+communityCache.length+' mensaje(s) · se actualiza solo</p>'+
     '<div class="community-scroll" id="community-scroll">'+
     (communityCache.map(function(c,i){
-      return '<div class="block cmt'+(c.oculto?' hidden-c':'')+'"><div class="who">👤 '+esc(c.nombre)+' · '+esc(c.email)+' · '+esc(c.fecha)+(c.oculto?' · <b>OCULTO</b>':'')+'</div>'+
-      '<p>'+esc(c.texto)+'</p><div class="actions">'+
+      var img=(c.tipo==="photo"&&c.foto)?'<p><img src="'+esc(c.foto)+'" style="max-width:200px;border-radius:8px" alt="Foto"></p>':"";
+      return '<div class="block cmt'+(c.oculto?' hidden-c':'')+'"><div class="who">👤 '+esc(c.nombre)+' · '+esc(c.email)+' · '+esc(c.fecha)+(c.oculto?' · <b>OCULTO</b>':'')+(c.eliminadoEl?' · 🗑️ Eliminado el '+esc(c.eliminadoEl):'')+'</div>'+
+      '<p>'+esc(c.texto)+'</p>'+img+'<div class="actions">'+
       '<button class="btn btn-sm" onclick="messageUser('+c.usuarioId+')">✉️ Mensaje</button>'+
       (c.oculto
         ? '<button class="btn btn-ghost btn-sm" onclick="toggleCommentDetail('+i+',false)">👁️ Ver detalle / Mostrar</button>'
