@@ -178,6 +178,297 @@ async function markReportRead(id){
   try{ await api("POST", "/api/admin/reports/"+id+"/read"); loadMuseReports(); }catch(e){}
 }
 
+/* ---------- 📄 Reportes de admin (actividad + descargas) ---------- */
+var bulkTemplatesCache=[];
+var bulkLastPayload=null;
+
+function laPazTodayStr(){
+  return new Date(Date.now()-4*3600*1000).toISOString().slice(0,10);
+}
+async function ensureUsersCache(){
+  if(usersCache && usersCache.length) return usersCache;
+  try{ var d=await api("GET","/api/admin/users"); usersCache=d.users||[]; }catch(e){ usersCache=[]; }
+  return usersCache;
+}
+async function downloadPdf(path, filename){
+  try{
+    var r=await fetch(path,{headers:headers()});
+    if(r.status===401||r.status===403){ authFail(); return; }
+    if(!r.ok){ var t=""; try{ t=await r.text(); }catch(e){} alert("Error descargando el PDF: HTTP "+r.status+" "+t.slice(0,120)); return; }
+    var blob=await r.blob();
+    var url=URL.createObjectURL(blob);
+    var a=document.createElement("a");
+    a.href=url; a.download=filename||"reaviva-reporte.pdf";
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(function(){ URL.revokeObjectURL(url); }, 5000);
+  }catch(e){ alert("Error descargando el PDF: "+e.message); }
+}
+function platformLabel(p){
+  if(p==="android") return "📱 Android";
+  if(p==="ios") return "🍎 iOS";
+  if(p==="web") return "🌐 Web";
+  return "Sin datos";
+}
+async function loadAdminReports(){
+  try{
+    var d=await api("GET","/api/admin/reports/platforms");
+    var c=d.counts||{};
+    var box=$("#platform-counts");
+    if(box) box.innerHTML=
+      '<span class="badge ok">📱 Android: '+(c.android||0)+'</span> '+
+      '<span class="badge ok">🍎 iOS: '+(c.ios||0)+'</span> '+
+      '<span class="badge ok">🌐 Web: '+(c.web||0)+'</span> '+
+      '<span class="badge warn">Sin datos: '+(c.unknown||0)+'</span> '+
+      '<span class="badge">Total: '+(d.total||0)+'</span>';
+    var tb=$("#platform-body");
+    if(tb) tb.innerHTML=(d.usuarios||[]).map(function(u){
+      return '<tr><td>'+esc(u.nombre||"—")+'</td><td>'+esc(u.pais||"—")+'</td><td>'+esc(platformLabel(u.plataforma))+'</td><td>'+esc(u.ultimaConexionTexto||"—")+'</td></tr>';
+    }).join("")||'<tr><td colspan="4">Sin usuarios</td></tr>';
+  }catch(e){
+    var b2=$("#platform-counts"); if(b2) b2.innerHTML='<p style="color:#a33">Error cargando plataformas</p>';
+  }
+  fillReportUserSelect();
+}
+async function fillReportUserSelect(){
+  var users=await ensureUsersCache();
+  var sel=$("#rep-user");
+  if(sel) sel.innerHTML='<option value="">Elige un usuario…</option>'+users.map(function(u){
+    return '<option value="'+u.id+'">'+esc(u.nombre||u.email)+' ('+esc(u.email||"")+')</option>';
+  }).join("");
+  var dt=$("#rep-date");
+  if(dt && !dt.value) dt.value=laPazTodayStr();
+}
+async function loadActivityPreview(){
+  var per=($("#rep-period")||{}).value||"month";
+  var box=$("#rep-summary");
+  if(box) box.innerHTML='<p style="color:var(--cocoa-soft)">Cargando resumen…</p>';
+  try{
+    var d=await api("GET","/api/admin/reports/activity?period="+per);
+    var t=d.totales||{};
+    if(box) box.innerHTML=
+      '<p style="font-size:.9rem"><b>'+esc(d.periodoLabel)+'</b> · '+esc(d.desde)+' — '+esc(d.hasta)+'</p>'+
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">'+
+      '<span class="badge ok">👥 Usuarios: '+(t.usuarios||0)+'</span>'+
+      '<span class="badge ok">💳 Con plan: '+(t.conPlan||0)+'</span>'+
+      '<span class="badge ok">📅 Días: '+(t.dias||0)+'</span>'+
+      '<span class="badge ok">💰 Pagos: '+(t.pagos||0)+'</span>'+
+      '<span class="badge ok">💎 RV: '+(t.rv||0)+'</span>'+
+      '<span class="badge ok">💬 Mensajes: '+(t.mensajes||0)+'</span>'+
+      '<span class="badge ok">🎮 Trivia: '+(t.trivia||0)+'</span>'+
+      '<span class="badge ok">🎬 Menciones: '+(t.menciones||0)+'</span></div>'+
+      '<p style="font-size:.85rem;color:var(--cocoa-soft);margin-top:8px">El PDF trae el detalle por usuario con toda su actividad del período.</p>';
+  }catch(e){ if(box) box.innerHTML='<p style="color:#a33">Error: '+esc(e.message)+'</p>'; }
+}
+function downloadActivityPdf(){
+  var per=($("#rep-period")||{}).value||"month";
+  downloadPdf("/api/admin/reports/activity.pdf?period="+per, "reaviva-actividad-"+per+"-"+laPazTodayStr()+".pdf");
+}
+function repUserAndDate(){
+  var id=Number(($("#rep-user")||{}).value||0);
+  var date=(($("#rep-date")||{}).value||"").trim()||laPazTodayStr();
+  return {id:id, date:date};
+}
+async function loadUserReport(){
+  var x=repUserAndDate();
+  var box=$("#rep-user-result");
+  if(!x.id){ if(box) box.innerHTML='<p style="color:#a33">Elige un usuario primero.</p>'; return; }
+  if(box) box.innerHTML='<p style="color:var(--cocoa-soft)">Cargando reporte…</p>';
+  try{
+    var d=await api("GET","/api/admin/reports/user/"+x.id+"?date="+encodeURIComponent(x.date));
+    var u=d.usuario||{};
+    var r=u.resumen||{};
+    var evs=u.eventos||[];
+    if(box) box.innerHTML=
+      '<div class="block" style="margin-top:6px">'+
+      '<b>'+esc(u.nombre||u.email)+'</b> · '+esc(u.email||"")+' · '+esc(u.plan||"")+(u.planDetalle?' ('+esc(u.planDetalle)+')':'')+'<br>'+
+      '<span style="font-size:.85rem;color:var(--cocoa-soft)">'+esc(u.pais||"Sin país")+' · '+esc(platformLabel(u.plataforma))+' · Última conexión: '+esc(u.ultimaConexionTexto||"—")+' · Fecha: '+esc(d.fecha)+'</span>'+
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;margin:8px 0">'+
+      '<span class="badge ok">📅 Días: '+(r.dias||0)+'</span>'+
+      '<span class="badge ok">💰 Pagos: '+(r.pagos||0)+'</span>'+
+      '<span class="badge ok">💎 RV: '+(r.rv||0)+'</span>'+
+      '<span class="badge ok">💬 Mensajes: '+(r.mensajes||0)+'</span>'+
+      '<span class="badge ok">🎮 Trivia: '+(r.trivia||0)+'</span>'+
+      '<span class="badge ok">🎬 Menciones: '+(r.menciones||0)+'</span></div>'+
+      (evs.length?'<div class="scroll-box small"><table><thead><tr><th>Hora</th><th>Tipo</th><th>Detalle</th></tr></thead><tbody>'+
+        evs.map(function(e){ return '<tr><td style="white-space:nowrap">'+esc(String(e.fecha||"").slice(11,19))+'</td><td>'+esc(e.tipo||"")+'</td><td>'+esc(e.detalle||"")+'</td></tr>'; }).join("")+
+        '</tbody></table></div>'+(u.eventosTruncados?'<p style="font-size:.8rem;color:var(--cocoa-soft)">Mostrando los primeros '+evs.length+' eventos (el PDF trae hasta 300).</p>':''):'<p style="color:var(--cocoa-soft)">Sin actividad ese día.</p>')+
+      '</div>';
+  }catch(e){ if(box) box.innerHTML='<p style="color:#a33">Error: '+esc(e.message)+'</p>'; }
+}
+function downloadUserPdf(){
+  var x=repUserAndDate();
+  if(!x.id){ alert("Elige un usuario primero."); return; }
+  downloadPdf("/api/admin/reports/user/"+x.id+".pdf?date="+encodeURIComponent(x.date), "reaviva-usuario-"+x.id+"-"+x.date+".pdf");
+}
+function downloadConversationPdf(){
+  var x=repUserAndDate();
+  if(!x.id){ alert("Elige un usuario primero."); return; }
+  downloadPdf("/api/admin/reports/conversation/"+x.id+".pdf?date="+encodeURIComponent(x.date), "reaviva-conversacion-"+x.id+"-"+x.date+".pdf");
+}
+
+/* ---------- 📬 Correo masivo ---------- */
+function onBulkModeChange(){
+  var m=($("#bulk-mode")||{}).value||"all";
+  var c=$("#bulk-country"); if(c) c.style.display=(m==="country")?"":"none";
+  var s=$("#bulk-user-select"); if(s) s.style.display=(m==="selected")?"":"none";
+}
+async function loadBulkEmail(){
+  try{
+    var d=await api("GET","/api/admin/message-templates");
+    bulkTemplatesCache=d.templates||[];
+    var sel=$("#bulk-template");
+    if(sel){
+      var general=bulkTemplatesCache.filter(function(t){ return !t.country; });
+      var byCountry=bulkTemplatesCache.filter(function(t){ return !!t.country; });
+      sel.innerHTML='<option value="">✍️ Mensaje libre (escribe abajo)</option>'+
+        '<optgroup label="🌍 Generales">'+general.map(function(t){
+          return '<option value="'+t.id+'">'+esc(t.occasion)+' ('+esc(t.nextDate||"")+')</option>';
+        }).join("")+'</optgroup>'+
+        '<optgroup label="🌎 Por país">'+byCountry.map(function(t){
+          return '<option value="'+t.id+'">'+esc(t.occasion)+' — '+esc(t.country)+' ('+esc(t.nextDate||"")+')</option>';
+        }).join("")+'</optgroup>';
+    }
+  }catch(e){}
+  try{
+    var up=await api("GET","/api/admin/message-templates/upcoming?days=3");
+    var box=$("#bulk-upcoming");
+    if(box){
+      if(up.upcoming && up.upcoming.length){
+        box.innerHTML='<div class="block" style="border-left:4px solid #c4704f;margin-bottom:6px">'+
+          '<b>📬 Próximas fechas (en los próximos 3 días):</b>'+
+          up.upcoming.map(function(x){
+            var when=x.daysUntil===0?"hoy":(x.daysUntil===1?"mañana":"en "+x.daysUntil+" días");
+            return '<p style="font-size:.9rem;margin:6px 0">• <b>'+esc(x.occasion)+'</b>'+(x.country?' ('+esc(x.country)+')':'')+' — '+esc(x.date)+' ('+when+') '+
+              '<button class="btn btn-sm" onclick="useTemplate('+x.id+')">Usar esta plantilla</button></p>';
+          }).join("")+
+          '<button class="btn btn-sm" onclick="sendReminderNow()">📧 Enviarme el recordatorio por correo</button>'+
+          '</div>';
+      }else{
+        box.innerHTML='<p style="font-size:.85rem;color:var(--cocoa-soft)">No hay fechas importantes en los próximos 3 días.</p>';
+      }
+    }
+  }catch(e){}
+  var users=await ensureUsersCache();
+  var usel=$("#bulk-user-select");
+  if(usel) usel.innerHTML=users.map(function(u){
+    return '<option value="'+u.id+'">'+esc(u.nombre||u.email)+' ('+esc(u.email||"")+')</option>';
+  }).join("");
+  loadBulkLog();
+}
+function useTemplate(id){
+  var sel=$("#bulk-template");
+  if(sel){ sel.value=String(id); onBulkTemplateChange(); }
+  var btn=$("#bulk-edit-btn"); if(btn) btn.style.display="";
+  var subj=$("#bulk-subject"); if(subj) subj.focus();
+}
+function onBulkTemplateChange(){
+  var id=Number(($("#bulk-template")||{}).value||0);
+  var btn=$("#bulk-edit-btn");
+  var subj=$("#bulk-subject"), body=$("#bulk-body");
+  if(!id){ if(btn) btn.style.display="none"; return; }
+  var t=bulkTemplatesCache.find(function(x){ return x.id===id; });
+  if(!t) return;
+  if(subj) subj.value=t.subject||"";
+  if(body) body.value=t.body||"";
+  if(btn) btn.style.display="";
+  $("#bulk-preview").innerHTML="";
+  var r=$("#bulk-result"); if(r) r.textContent="";
+}
+function editBulkTemplate(){
+  var id=Number(($("#bulk-template")||{}).value||0);
+  if(!id) return;
+  var t=bulkTemplatesCache.find(function(x){ return x.id===id; });
+  if(!t) return;
+  showDetailModal("✏️ Editar plantilla: "+t.occasion,
+    '<p style="font-size:.85rem;color:var(--cocoa-soft);margin-bottom:10px">Solo tú puedes modificar los mensajes preescritos. El cambio queda guardado para la próxima vez.</p>'+
+    '<label style="font-size:.85rem">Asunto</label>'+
+    '<input id="edit-tpl-subject" class="field" maxlength="200" value="'+esc(t.subject||"")+'">'+
+    '<label style="font-size:.85rem">Mensaje</label>'+
+    '<textarea id="edit-tpl-body" class="field" rows="8" style="resize:vertical">'+esc(t.body||"")+'</textarea>',
+    [{label:"💾 Guardar cambios", onClick:function(){
+      var ns=($("#edit-tpl-subject")||{}).value||"";
+      var nb=($("#edit-tpl-body")||{}).value||"";
+      api("PUT","/api/admin/message-templates/"+id,{subject:ns,body:nb}).then(function(){
+        closeDetailModal(); loadBulkEmail();
+        var subj=$("#bulk-subject"); if(subj) subj.value=ns;
+        var body=$("#bulk-body"); if(body) body.value=nb;
+      }).catch(function(e){ alert("Error guardando: "+e.message); });
+    }}, cancelBtn()]);
+}
+function bulkPayload(){
+  var mode=($("#bulk-mode")||{}).value||"all";
+  var country=(($("#bulk-country")||{}).value||"").trim();
+  var sel=$("#bulk-user-select");
+  var userIds=sel?Array.prototype.slice.call(sel.selectedOptions).map(function(o){ return Number(o.value); }):[];
+  var templateId=Number(($("#bulk-template")||{}).value||0)||null;
+  return {
+    mode:mode,
+    country:country,
+    userIds:userIds,
+    templateId:templateId,
+    subject:(($("#bulk-subject")||{}).value||"").trim(),
+    body:(($("#bulk-body")||{}).value||"").trim()
+  };
+}
+async function bulkPreview(){
+  var p=bulkPayload();
+  var box=$("#bulk-preview");
+  var res=$("#bulk-result");
+  if(res) res.textContent="";
+  if(box) box.innerHTML='<p style="color:var(--cocoa-soft)">Preparando vista previa…</p>';
+  try{
+    var d=await api("POST","/api/admin/bulk-email/preview",p);
+    bulkLastPayload=p;
+    if(box) box.innerHTML=
+      '<div class="block" style="border-left:4px solid #c4704f">'+
+      '<p style="font-size:.95rem"><b>👁️ Vista previa — revisa antes de enviar</b></p>'+
+      '<p style="font-size:.9rem">📬 Destinatarios: <b>'+d.recipientCount+'</b> usuario(s)'+
+      (d.recipientsPreview && d.recipientsPreview.length?' ('+d.recipientsPreview.slice(0,5).map(function(u){ return esc(u.email); }).join(", ")+(d.recipientCount>5?"…":"")+')':'')+
+      (d.excluidosBaneados?'<br><span style="color:var(--cocoa-soft)">'+d.excluidosBaneados+' cuenta(s) baneada(s) no reciben el correo.</span>':'')+'</p>'+
+      (d.template?'<p style="font-size:.9rem">📝 Plantilla: <b>'+esc(d.template.occasion)+'</b>'+(d.template.country?' ('+esc(d.template.country)+')':'')+'</p>':'<p style="font-size:.9rem">📝 Mensaje libre</p>')+
+      '<p style="font-size:.9rem"><b>Asunto:</b> '+esc(d.subject)+'</p>'+
+      '<div style="background:var(--sand);border-radius:12px;padding:14px;white-space:pre-wrap;font-size:.9rem">'+esc(d.body)+'</div>'+
+      '<div style="margin-top:12px;display:flex;gap:8px;flex-wrap:wrap">'+
+      '<button class="btn" onclick="bulkSend()">✅ Enviar a '+d.recipientCount+' usuario(s)</button>'+
+      '<button class="btn btn-ghost" onclick="document.querySelector(\'#bulk-body\').focus()">✏️ Editar el mensaje</button>'+
+      '</div></div>';
+  }catch(e){
+    bulkLastPayload=null;
+    if(box) box.innerHTML='<p style="color:#a33">Error: '+esc(e.message)+'</p>';
+  }
+}
+async function bulkSend(){
+  var p=bulkLastPayload||bulkPayload();
+  var res=$("#bulk-result");
+  if(res) res.textContent="⏳ Enviando…";
+  try{
+    var d=await api("POST","/api/admin/bulk-email/send",Object.assign({},p,{confirmed:true}));
+    if(res) res.textContent="✅ Enviado: "+d.sent+" de "+d.total+" correos ("+d.failed+" fallidos).";
+    $("#bulk-preview").innerHTML="";
+    bulkLastPayload=null;
+    loadBulkLog();
+  }catch(e){ if(res) res.textContent="❌ Error: "+e.message; }
+}
+async function loadBulkLog(){
+  var box=$("#bulk-log");
+  try{
+    var d=await api("GET","/api/admin/bulk-email/log");
+    var rows=d.envios||[];
+    if(box) box.innerHTML=rows.length?
+      '<table><thead><tr><th>Fecha</th><th>Plantilla</th><th>Asunto</th><th>Dest.</th><th>Enviados</th><th>Fallidos</th></tr></thead><tbody>'+
+      rows.map(function(x){
+        return '<tr><td style="white-space:nowrap">'+esc(x.fecha||"")+'</td><td>'+esc(x.plantilla||"")+'</td><td>'+esc(x.asunto||"")+'</td><td>'+x.destinatarios+'</td><td>'+x.enviados+'</td><td>'+x.fallidos+'</td></tr>';
+      }).join("")+'</tbody></table>':
+      '<p style="color:var(--cocoa-soft)">Aún no hay envíos masivos.</p>';
+  }catch(e){ if(box) box.innerHTML='<p style="color:#a33">Error cargando historial</p>'; }
+}
+async function sendReminderNow(){
+  try{
+    var d=await api("POST","/api/admin/message-templates/remind",{});
+    alert(d.sent && d.sent.length?("✅ Recordatorio enviado por correo: "+d.sent.map(function(x){ return x.occasion+" ("+x.date+")"; }).join(", ")):("No hay recordatorios pendientes para enviar ahora."));
+  }catch(e){ alert("Error: "+e.message); }
+}
+
 async function api(method, path, body){
   var opts={method:method,headers:headers()};
   if(body) opts.body=JSON.stringify(body);
@@ -289,6 +580,45 @@ async function render(){
       '<textarea id="msg-body" class="field" rows="3" placeholder="Escribe tu mensaje…" style="resize:vertical"></textarea>'+
       '<button class="btn" onclick="sendMessage()">Enviar mensaje</button><div id="msg-result"></div></div>'+
       '<h2 class="sec">📨 Mensajes enviados</h2><div id="sent-list" class="scroll-box"><p style="color:var(--cocoa-soft)">Cargando…</p></div>'+
+      '<h2 class="sec">📄 Reportes (actividad y descargas)</h2>'+
+      '<div class="block">'+
+      '<p style="font-size:.85rem;color:var(--cocoa-soft);margin-bottom:10px">Descargas por plataforma y actividad de los usuarios. Los PDF llevan el logo de Reaviva arriba y «ING Georges Myson Jean Baptiste» al pie de cada hoja.</p>'+
+      '<h4>📱 Descargas por plataforma</h4>'+
+      '<div id="platform-counts" style="display:flex;gap:8px;flex-wrap:wrap;margin:10px 0"><p style="color:var(--cocoa-soft)">Cargando…</p></div>'+
+      '<div class="scroll-box small"><table><thead><tr><th>Usuario</th><th>País</th><th>Plataforma</th><th>Última conexión</th></tr></thead><tbody id="platform-body"><tr><td colspan="4">Cargando…</td></tr></tbody></table></div>'+
+      '<h4 style="margin-top:18px">📊 Actividad de todos los usuarios</h4>'+
+      '<div class="toolbar"><select id="rep-period" class="field"><option value="week">Última semana</option><option value="month" selected>Último mes</option><option value="year">Último año</option></select> '+
+      '<button class="btn" onclick="loadActivityPreview()">Ver resumen</button> '+
+      '<button class="btn" onclick="downloadActivityPdf()">⬇️ Descargar PDF</button></div>'+
+      '<div id="rep-summary" style="margin-top:8px"></div>'+
+      '<h4 style="margin-top:18px">👤 Reporte individual (usuario y conversación)</h4>'+
+      '<p style="font-size:.85rem;color:var(--cocoa-soft);margin-bottom:8px">Elige un usuario y una fecha: el PDF de usuario trae toda su actividad ese día; el PDF de conversación trae sus DMs y mensajes de comunidad.</p>'+
+      '<div class="toolbar"><select id="rep-user" class="field" style="min-width:220px"><option value="">Elige un usuario…</option></select> '+
+      '<input id="rep-date" type="date" class="field"> '+
+      '<button class="btn" onclick="loadUserReport()">Ver</button> '+
+      '<button class="btn" onclick="downloadUserPdf()">⬇️ PDF usuario</button> '+
+      '<button class="btn" onclick="downloadConversationPdf()">⬇️ PDF conversación</button></div>'+
+      '<div id="rep-user-result" style="margin-top:8px"></div>'+
+      '</div>'+
+      '<h2 class="sec">📬 Correo masivo</h2>'+
+      '<div class="block">'+
+      '<p style="font-size:.85rem;color:var(--cocoa-soft);margin-bottom:10px">Envía un correo a todos los usuarios, a los de un país, o a usuarios elegidos. Usa un mensaje preescrito (solo tú puedes modificarlo) o escribe uno libre. <b>Nada se envía sin que revises la vista previa y confirmes.</b></p>'+
+      '<div id="bulk-upcoming" style="margin-bottom:10px"></div>'+
+      '<h4>📝 Mensaje</h4>'+
+      '<div class="toolbar"><select id="bulk-template" class="field" onchange="onBulkTemplateChange()" style="flex:1;min-width:220px"><option value="">✍️ Mensaje libre (escribe abajo)</option></select> '+
+      '<button class="btn btn-sm" id="bulk-edit-btn" onclick="editBulkTemplate()" style="display:none">✏️ Editar esta plantilla</button></div>'+
+      '<h4 style="margin-top:14px">👥 Destinatarios</h4>'+
+      '<div class="toolbar"><select id="bulk-mode" class="field" onchange="onBulkModeChange()"><option value="all">📢 Todos los usuarios</option><option value="country">🌍 Por país</option><option value="selected">✅ Elegir usuarios</option></select> '+
+      '<input id="bulk-country" class="field" placeholder="País (ej. México)" style="display:none;max-width:220px"> '+
+      '<select id="bulk-user-select" class="field" multiple size="6" style="display:none;min-width:260px"></select></div>'+
+      '<input id="bulk-subject" class="field" placeholder="Asunto del correo" maxlength="200">'+
+      '<textarea id="bulk-body" class="field" rows="6" placeholder="Escribe tu mensaje…" style="resize:vertical"></textarea>'+
+      '<button class="btn" onclick="bulkPreview()">👁️ Vista previa</button> '+
+      '<span id="bulk-result" style="font-size:.85rem"></span>'+
+      '<div id="bulk-preview" style="margin-top:10px"></div>'+
+      '<h4 style="margin-top:18px">📜 Historial de envíos masivos</h4>'+
+      '<div id="bulk-log" class="scroll-box small"><p style="color:var(--cocoa-soft)">Cargando…</p></div>'+
+      '</div>'+
       '<h2 class="sec">🔗 Link Pub</h2>'+
       '<div class="block"><p style="font-size:.85rem;color:var(--cocoa-soft);margin-bottom:10px">Publica un link en el <b>perfil</b> de los usuarios (tu canal de YouTube, tu blog…). Aparece con el logo de la plataforma y solo lo ven los usuarios que elijas. Si no hay links para un usuario, la sección no se muestra.</p><div id="linkpub"><p style="color:var(--cocoa-soft)">Cargando…</p></div></div>'+
       '<h2 class="sec">📩 Sugerencias y contacto</h2>'+
@@ -330,7 +660,7 @@ async function render(){
       '<h2 class="sec">🚫 Seguridad: usuarios baneados</h2>'+
       '<div class="block"><p style="font-size:.85rem;color:var(--cocoa-soft);margin-bottom:10px">Cuentas suspendidas permanentemente. No pueden entrar y sus tokens quedan invalidados.</p>'+
       '<div class="scroll-box small"><table><thead><tr><th>Nombre</th><th>Email</th><th>País</th><th>Motivo</th><th></th></tr></thead><tbody id="banned-body"><tr><td colspan="5">Cargando…</td></tr></tbody></table></div></div>';
-    loadGrowth(); loadUsers(); loadSent(); loadCommunity(); loadBackupEmail(); loadBlockedIps(); loadBannedUsers(); loadMuseReports(); loadLinkPub(); loadContactMessages(); loadVideoMentions(); loadChatAlias(); loadProgramContent();
+    loadGrowth(); loadUsers(); loadSent(); loadCommunity(); loadBackupEmail(); loadBlockedIps(); loadBannedUsers(); loadMuseReports(); loadLinkPub(); loadContactMessages(); loadVideoMentions(); loadChatAlias(); loadProgramContent(); loadAdminReports(); loadBulkEmail();
   }catch(e){ if(e.message==="AUTH") authFail(); else $("#app").innerHTML='<div class="err">No se pudo cargar el panel: '+esc(e.message)+'</div>'; }
 }
 
