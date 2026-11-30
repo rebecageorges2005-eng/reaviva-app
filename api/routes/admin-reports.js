@@ -118,23 +118,58 @@ async function collectUserActivity(userId, fromUtc, toUtc) {
   const eventos = [];
   const resumen = { registro: null, dias: 0, pagos: 0, rv: 0, mensajes: 0, trivia: 0, menciones: 0 };
 
-  const u = await db.get("SELECT created_at FROM users WHERE id = ?", userId);
+  /* Las 10 consultas en paralelo: en serie eran ~11 viajes seguidos a
+   * Turso por usuario (~22 s para 29 usuarios); en paralelo, ~1 viaje. */
+  const [u, days, packs, play, subs, spending, comm, dms, trivia, mentions] = await Promise.all([
+    db.get("SELECT created_at FROM users WHERE id = ?", userId),
+    db.all(
+      "SELECT day, done_at FROM progress WHERE user_id = ? AND done_at >= ? AND done_at < ? ORDER BY done_at ASC"
+    , userId, fromUtc, toUtc),
+    db.all(
+      `SELECT pack_credits, amount_usd, paypal_order_id, status, created_at
+       FROM credit_purchases WHERE user_id = ? AND created_at >= ? AND created_at < ?
+       ORDER BY created_at ASC`
+    , userId, fromUtc, toUtc),
+    db.all(
+      `SELECT product_id, kind, amount_usd, status, created_at
+       FROM play_purchases WHERE user_id = ? AND created_at >= ? AND created_at < ?
+       ORDER BY created_at ASC`
+    , userId, fromUtc, toUtc),
+    db.all(
+      `SELECT plan, status, next_billing_date, updated_at
+       FROM paypal_subscriptions s
+       WHERE s.email = (SELECT email FROM users WHERE id = ?)
+         AND updated_at >= ? AND updated_at < ? ORDER BY updated_at ASC`
+    , userId, fromUtc, toUtc),
+    db.all(
+      "SELECT credits_used, reason, created_at FROM credit_spending WHERE user_id = ? AND created_at >= ? AND created_at < ? ORDER BY created_at ASC"
+    , userId, fromUtc, toUtc),
+    db.all(
+      "SELECT text, msg_type, created_at FROM community_comments WHERE user_id = ? AND created_at >= ? AND created_at < ? ORDER BY created_at ASC"
+    , userId, fromUtc, toUtc),
+    db.all(
+      `SELECT m.from_user_id, m.to_user_id, m.text, m.created_at, u.name AS peer_name
+       FROM private_messages m
+       LEFT JOIN users u ON u.id = CASE WHEN m.from_user_id = ? THEN m.to_user_id ELSE m.from_user_id END
+       WHERE (m.from_user_id = ? OR m.to_user_id = ?) AND m.created_at >= ? AND m.created_at < ?
+       ORDER BY m.created_at ASC`
+    , userId, userId, userId, fromUtc, toUtc),
+    db.all(
+      "SELECT day_key, score, correct, total, rv_earned, created_at FROM trivia_attempts WHERE user_id = ? AND created_at >= ? AND created_at < ? ORDER BY created_at ASC"
+    , userId, fromUtc, toUtc),
+    db.all(
+      "SELECT name, status, rv_cost, created_at FROM video_mentions WHERE user_id = ? AND created_at >= ? AND created_at < ? ORDER BY created_at ASC"
+    , userId, fromUtc, toUtc),
+  ]);
+
   if (u && u.created_at >= fromUtc && u.created_at < toUtc) {
     resumen.registro = u.created_at;
     eventos.push({ fecha: u.created_at, tipo: "Registro", detalle: "Cuenta creada" });
   }
 
-  const days = await db.all(
-    "SELECT day, done_at FROM progress WHERE user_id = ? AND done_at >= ? AND done_at < ? ORDER BY done_at ASC"
-  , userId, fromUtc, toUtc);
   resumen.dias = days.length;
   for (const d of days) eventos.push({ fecha: d.done_at, tipo: "Día completado", detalle: "Día " + d.day + " del programa" });
 
-  const packs = await db.all(
-    `SELECT pack_credits, amount_usd, paypal_order_id, status, created_at
-     FROM credit_purchases WHERE user_id = ? AND created_at >= ? AND created_at < ?
-     ORDER BY created_at ASC`
-  , userId, fromUtc, toUtc);
   for (const p of packs) {
     if (p.status === "completed") resumen.pagos++;
     resumen.rv++;
@@ -144,11 +179,6 @@ async function collectUserActivity(userId, fromUtc, toUtc) {
     });
   }
 
-  const play = await db.all(
-    `SELECT product_id, kind, amount_usd, status, created_at
-     FROM play_purchases WHERE user_id = ? AND created_at >= ? AND created_at < ?
-     ORDER BY created_at ASC`
-  , userId, fromUtc, toUtc);
   for (const p of play) {
     if (p.status === "granted") resumen.pagos++;
     eventos.push({
@@ -158,12 +188,6 @@ async function collectUserActivity(userId, fromUtc, toUtc) {
     });
   }
 
-  const subs = await db.all(
-    `SELECT plan, status, next_billing_date, updated_at
-     FROM paypal_subscriptions s
-     WHERE s.email = (SELECT email FROM users WHERE id = ?)
-       AND updated_at >= ? AND updated_at < ? ORDER BY updated_at ASC`
-  , userId, fromUtc, toUtc);
   for (const s of subs) {
     eventos.push({
       fecha: s.updated_at, tipo: "Suscripción PayPal",
@@ -172,9 +196,6 @@ async function collectUserActivity(userId, fromUtc, toUtc) {
     });
   }
 
-  const spending = await db.all(
-    "SELECT credits_used, reason, created_at FROM credit_spending WHERE user_id = ? AND created_at >= ? AND created_at < ? ORDER BY created_at ASC"
-  , userId, fromUtc, toUtc);
   for (const s of spending) {
     resumen.rv++;
     const n = Number(s.credits_used) || 0;
@@ -184,9 +205,6 @@ async function collectUserActivity(userId, fromUtc, toUtc) {
     });
   }
 
-  const comm = await db.all(
-    "SELECT text, msg_type, created_at FROM community_comments WHERE user_id = ? AND created_at >= ? AND created_at < ? ORDER BY created_at ASC"
-  , userId, fromUtc, toUtc);
   for (const c of comm) {
     resumen.mensajes++;
     eventos.push({
@@ -195,13 +213,6 @@ async function collectUserActivity(userId, fromUtc, toUtc) {
     });
   }
 
-  const dms = await db.all(
-    `SELECT m.from_user_id, m.to_user_id, m.text, m.created_at, u.name AS peer_name
-     FROM private_messages m
-     LEFT JOIN users u ON u.id = CASE WHEN m.from_user_id = ? THEN m.to_user_id ELSE m.from_user_id END
-     WHERE (m.from_user_id = ? OR m.to_user_id = ?) AND m.created_at >= ? AND m.created_at < ?
-     ORDER BY m.created_at ASC`
-  , userId, userId, userId, fromUtc, toUtc);
   for (const m of dms) {
     resumen.mensajes++;
     const peer = m.peer_name || "usuario";
@@ -212,9 +223,6 @@ async function collectUserActivity(userId, fromUtc, toUtc) {
     });
   }
 
-  const trivia = await db.all(
-    "SELECT day_key, score, correct, total, rv_earned, created_at FROM trivia_attempts WHERE user_id = ? AND created_at >= ? AND created_at < ? ORDER BY created_at ASC"
-  , userId, fromUtc, toUtc);
   resumen.trivia = trivia.length;
   for (const t of trivia) {
     eventos.push({
@@ -224,9 +232,6 @@ async function collectUserActivity(userId, fromUtc, toUtc) {
     });
   }
 
-  const mentions = await db.all(
-    "SELECT name, status, rv_cost, created_at FROM video_mentions WHERE user_id = ? AND created_at >= ? AND created_at < ? ORDER BY created_at ASC"
-  , userId, fromUtc, toUtc);
   resumen.menciones = mentions.length;
   for (const m of mentions) {
     eventos.push({
@@ -242,9 +247,11 @@ async function collectUserActivity(userId, fromUtc, toUtc) {
 
 /* Bloque de usuario para JSON y PDF. */
 async function userBlock(row, fromUtc, toUtc) {
-  const sub = await db.get("SELECT plan, status FROM paypal_subscriptions WHERE email = ?", String(row.email || "").toLowerCase());
+  const [sub, act] = await Promise.all([
+    db.get("SELECT plan, status FROM paypal_subscriptions WHERE email = ?", String(row.email || "").toLowerCase()),
+    collectUserActivity(row.id, fromUtc, toUtc),
+  ]);
   const info = planInfo(row, sub);
-  const act = await collectUserActivity(row.id, fromUtc, toUtc);
   return {
     id: row.id,
     nombre: row.name,
