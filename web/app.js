@@ -794,7 +794,7 @@ async function doLogin(ev){
     const r = await fetch("/api/auth/login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, password })
+      body: JSON.stringify({ email, password, platform: "web" })
     });
     const j = await r.json();
     if(!r.ok){
@@ -1058,7 +1058,7 @@ async function doSignup(ev){
     const r = await fetch("/api/auth/signup", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, email, password, birthdate, gender, country, recaptchaToken, referred_by: localStorage.getItem("reaviva_ref") || null })
+      body: JSON.stringify({ name, email, password, birthdate, gender, country, recaptchaToken, platform: "web", referred_by: localStorage.getItem("reaviva_ref") || null })
     });
     const j = await r.json();
     if(!r.ok){ errBox.textContent = j.error || "No se pudo crear la cuenta. Inténtalo de nuevo."; return; }
