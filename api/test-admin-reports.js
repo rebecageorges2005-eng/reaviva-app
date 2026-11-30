@@ -169,6 +169,7 @@ function testPngDataUrl(w, h) {
   return "data:image/png;base64," + png.toString("base64");
 }
 const TEST_PHOTO = testPngDataUrl(32, 32);
+const TEST_PHOTO_BIG = "data:image/png;base64," + "A".repeat(5000); // 5022 caracteres, fecha de hoy (crecimiento)
 
 function seed() {
   const { DatabaseSync } = require("node:sqlite");
@@ -216,6 +217,9 @@ function seed() {
     `INSERT INTO private_messages (from_user_id, to_user_id, text, msg_type, file_data, created_at, expires_at)
      VALUES (?, ?, '', 'photo', ?, '2026-11-30 10:15:00', '2026-12-02 10:15:00')`
   ).run(u1, u2, TEST_PHOTO);
+  // Foto de álbum con fecha de HOY (para el crecimiento del detalle).
+  const albumId = db.prepare("INSERT INTO albums (user_id, title) VALUES (?, 'Álbum prueba')").run(u1).lastInsertRowid;
+  db.prepare("INSERT INTO album_photos (album_id, photo, caption, created_at) VALUES (?, ?, '', datetime('now'))").run(albumId, TEST_PHOTO_BIG);
   // trivia_attempts se crea de forma perezosa en routes/trivia.js (no en el
   // arranque): crearla aquí con el mismo esquema para poder sembrar.
   db.exec(`CREATE TABLE IF NOT EXISTS trivia_attempts (
@@ -265,6 +269,7 @@ async function main() {
       "/api/admin/message-templates/upcoming",
       "/api/admin/bulk-email/log",
       "/api/admin/db-size",
+      "/api/admin/db-size/detail",
     ]) {
       const r = await api(PORT, "GET", p);
       ok(r.status === 401, `sin token → 401 (${p})`, `status=${r.status}`);
@@ -310,6 +315,27 @@ async function main() {
       "db-size porcentaje entre 0 y 100", `percent=${ds.percent}`);
     const dbSizeForbidden = await api(PORT, "GET", "/api/admin/db-size", userToken);
     ok(dbSizeForbidden.status === 403, "db-size no-admin → 403", `status=${dbSizeForbidden.status}`);
+
+    // ---- 3c) Detalle de consumo de la base (fotos, audios, textos, crecimiento).
+    const det = await api(PORT, "GET", "/api/admin/db-size/detail", token);
+    ok(det.status === 200, "db-size/detail da 200", `status=${det.status}`);
+    const cats = (det.json && det.json.categorias) || [];
+    const byKey = (k) => cats.find((c) => c.clave === k) || {};
+    const fotoLen = TEST_PHOTO.length;
+    ok(byKey("fotos").bytes === fotoLen * 2 + TEST_PHOTO_BIG.length, "detalle fotos = 2 fotos + álbum", `bytes=${byKey("fotos").bytes} esperado=${fotoLen * 2 + TEST_PHOTO_BIG.length}`);
+    ok(byKey("fotos").count === 3, "detalle fotos count = 3", `count=${byKey("fotos").count}`);
+    ok(byKey("audios").bytes === 0 && byKey("archivos").bytes === 0, "detalle audios y archivos = 0", `audios=${byKey("audios").bytes} archivos=${byKey("archivos").bytes}`);
+    const textoEsperado = "Hola Bruno, ¿cómo vas?".length + "Hola Ana, muy bien".length + "Hola a todos, ¡qué bueno estar aquí!".length + "Gracias por el apoyo".length;
+    ok(byKey("textos").bytes === textoEsperado, "detalle textos = suma de los 4 mensajes", `bytes=${byKey("textos").bytes} esperado=${textoEsperado}`);
+    ok(byKey("textos").count === 6, "detalle textos count = 6 (3 DM + 3 comunidad)", `count=${byKey("textos").count}`);
+    ok(byKey("fotos").crec7d >= TEST_PHOTO_BIG.length, "detalle fotos crece 7d >= foto de hoy", `crec7d=${byKey("fotos").crec7d}`);
+    ok(byKey("fotos").crec30d >= TEST_PHOTO_BIG.length, "detalle fotos crece 30d >= foto de hoy", `crec30d=${byKey("fotos").crec30d}`);
+    ok(det.json.mayorCrecimiento && det.json.mayorCrecimiento.clave === "fotos", "mayor crecimiento = fotos", JSON.stringify(det.json.mayorCrecimiento));
+    const sumaCats = cats.reduce((a, c) => a + (c.bytes || 0), 0);
+    ok(sumaCats === (det.json.bytes || 0), "detalle: suma de categorías = total", `suma=${sumaCats} total=${det.json.bytes}`);
+    ok(byKey("resto").bytes > 0, "detalle resto > 0", `resto=${byKey("resto").bytes}`);
+    const detForbidden = await api(PORT, "GET", "/api/admin/db-size/detail", userToken);
+    ok(detForbidden.status === 403, "db-size/detail no-admin → 403", `status=${detForbidden.status}`);
 
     // ---- 4) Actividad JSON (mes).
     const act = await api(PORT, "GET", "/api/admin/reports/activity?period=month", token);

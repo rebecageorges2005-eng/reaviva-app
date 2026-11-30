@@ -263,6 +263,7 @@ async function loadAdminReports(){
  * cuando pasa del 80% para ampliar el plan o limpiar antes de que se llene. */
 async function loadDbSize(){
   var box=$("#db-size-box"); if(!box) return;
+  dbDetailLoaded=false;
   try{
     var d=await api("GET","/api/admin/db-size");
     var pct=Number(d.percent)||0;
@@ -270,8 +271,41 @@ async function loadDbSize(){
     var barColor=warn?"#c0392b":"#16a34a";
     box.innerHTML='<p style="font-size:.9rem;margin:0">🗄️ <b>Base de datos: '+esc(String(d.mb))+' MB de 5 GB ('+esc(String(pct))+'%)</b> '+
       (warn?'<span style="color:#c0392b;font-weight:bold">⚠️ Casi llena: hay que ampliar el plan o limpiar datos antes de que se llene.</span>':'<span style="color:var(--cocoa-soft)">Espacio libre: '+esc(String(Math.round((100-pct)*100)/100))+'%</span>')+'</p>'+
-      '<div style="height:8px;background:#eee;border-radius:4px;overflow:hidden;margin-top:6px;max-width:420px"><div style="height:100%;width:'+Math.min(pct,100)+'%;background:'+barColor+'"></div></div>';
+      '<div style="height:8px;background:#eee;border-radius:4px;overflow:hidden;margin-top:6px;max-width:420px"><div style="height:100%;width:'+Math.min(pct,100)+'%;background:'+barColor+'"></div></div>'+
+      '<button class="btn btn-sm" id="db-detail-btn" onclick="toggleDbDetail()" style="margin-top:8px">🔍 Ver qué consume la base</button>'+
+      '<div id="db-size-detail" style="margin-top:10px;max-width:520px"></div>';
   }catch(e){ box.innerHTML='<p style="color:#a33">No se pudo medir la base de datos</p>'; }
+}
+/* Detalle de consumo de la base: cuánto son fotos, audios, archivos,
+ * textos y resto (sistema). Se carga solo al abrirlo. */
+var dbDetailLoaded=false;
+var DB_DETAIL_COLORS={ fotos:"#8b5e3c", audios:"#2563eb", archivos:"#7c3aed", textos:"#16a34a", resto:"#9ca3af" };
+async function toggleDbDetail(){
+  var box=$("#db-size-detail"); if(!box) return;
+  var btn=$("#db-detail-btn");
+  if(box.style.display==="none"){ box.style.display="block"; if(btn) btn.textContent="🔍 Ocultar detalle"; return; }
+  if(box.innerHTML){ box.style.display="none"; if(btn) btn.textContent="🔍 Ver qué consume la base"; return; }
+  box.style.display="block"; if(btn) btn.textContent="🔍 Ocultar detalle";
+  if(dbDetailLoaded) return;
+  box.innerHTML='<p style="color:var(--cocoa-soft)">Cargando detalle…</p>';
+  try{
+    var d=await api("GET","/api/admin/db-size/detail");
+    var cats=d.categorias||[];
+    var head=d.mayorCrecimiento
+      ? '<p style="font-size:.9rem;margin:0 0 10px">📈 <b>Lo que más crece: '+esc(d.mayorCrecimiento.nombre)+'</b> (+'+esc(String(d.mayorCrecimiento.crec7dMb))+' MB en 7 días)</p>'
+      : '<p style="font-size:.88rem;color:var(--cocoa-soft);margin:0 0 10px">Sin crecimiento en los últimos 7 días.</p>';
+    box.innerHTML=head+cats.map(function(c){
+      var pct=Number(c.percent)||0;
+      var color=DB_DETAIL_COLORS[c.clave]||"#8b5e3c";
+      var crec=(c.clave==="resto")
+        ? ''
+        : '<div style="font-size:.8rem;color:var(--cocoa-soft)">↗ +'+esc(String(c.crec7dMb))+' MB en 7 días · +'+esc(String(c.crec30dMb))+' MB en 30 días</div>';
+      return '<div style="margin-bottom:8px"><div style="display:flex;justify-content:space-between;gap:8px;font-size:.88rem"><span>'+esc(c.nombre)+(c.count?' <span style="color:var(--cocoa-soft)">('+c.count+')</span>':'')+'</span><b>'+esc(String(c.mb))+' MB · '+pct+'%</b></div>'+
+      '<div style="height:8px;background:#eee;border-radius:4px;overflow:hidden;margin-top:3px"><div style="height:100%;width:'+Math.min(pct,100)+'%;background:'+color+'"></div></div>'+crec+'</div>';
+    }).join("")+
+    '<p style="font-size:.82rem;color:var(--cocoa-soft);margin:6px 0 0">Total: '+esc(String(d.mb))+' MB de 5 GB. "Sistema y resto" incluye perfiles, progreso, trivia, pagos, plantillas y el espacio libre del archivo. El crecimiento se mide por la fecha del contenido.</p>';
+    dbDetailLoaded=true;
+  }catch(e){ box.innerHTML='<p style="color:#a33">No se pudo cargar el detalle</p>'; }
 }
 async function fillReportUserSelect(){
   var users=await ensureUsersCache();
