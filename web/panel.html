@@ -1360,6 +1360,17 @@ async function clearFlags(id){
 /* ---------- 💬 DMs del usuario (solo lectura para el admin) ---------- */
 var dmCache={};
 /* ---------- álbumes del usuario (ver / eliminar) ---------- */
+/* Caché de fotos de álbum (data URL) para descargarlas. */
+var albumPhotoCache={};
+/* Descarga una foto de álbum al dispositivo del admin. */
+function downloadAlbumPhoto(photoId){
+  var src=albumPhotoCache[photoId]; if(!src) return;
+  var m=/^data:image\/([a-zA-Z0-9]+);base64,/.exec(src);
+  var ext=(m&&m[1]==="png")?"png":(m&&m[1]==="webp")?"webp":"jpg";
+  var a=document.createElement("a");
+  a.href=src; a.download="reaviva-foto-"+photoId+"."+ext;
+  document.body.appendChild(a); a.click(); a.remove();
+}
 async function loadUserAlbums(id){
   var box=$("#user-albums"); if(!box) return;
   try{
@@ -1372,8 +1383,10 @@ async function loadUserAlbums(id){
       '<button class="btn btn-danger btn-sm" onclick="delUserAlbum('+a.id+','+id+')">🗑️ Eliminar álbum</button></div>'+
       '<div style="display:flex;flex-wrap:wrap;gap:8px;margin-top:10px">'+
       a.fotos.map(function(f){
+        albumPhotoCache[f.id]=f.foto;
         return '<div style="position:relative;width:96px"><img src="'+f.foto+'" alt="" style="width:96px;height:96px;object-fit:cover;border-radius:10px;display:block">'+
         (f.caption?'<div style="font-size:.68rem;color:var(--cocoa-soft);margin-top:2px;word-break:break-word">'+esc(f.caption)+'</div>':'')+
+        '<button title="Descargar foto" onclick="downloadAlbumPhoto('+f.id+')" style="position:absolute;top:4px;left:4px;background:#2563eb;color:#fff;border:none;border-radius:50%;width:22px;height:22px;cursor:pointer;font-size:.75rem;line-height:1">⬇️</button>'+
         '<button title="Eliminar foto" onclick="delAlbumPhoto('+f.id+','+id+')" style="position:absolute;top:4px;right:4px;background:#c0392b;color:#fff;border:none;border-radius:50%;width:22px;height:22px;cursor:pointer;font-size:.75rem;line-height:1">✕</button></div>';
       }).join("")+
       '</div></div>';
