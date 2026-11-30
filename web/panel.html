@@ -209,21 +209,50 @@ function platformLabel(p){
   if(p==="web") return "🌐 Web";
   return "Sin datos";
 }
+/* Filtro de descargas por plataforma: sin elegir nada se ven TODOS juntos;
+ * al tocar un chip (Android, iOS, Web, Sin datos o Total) la tabla muestra
+ * solo los usuarios de esa plataforma. */
+var filtroPlataforma="todos";
+var plataformaUsuarios=[];
+var plataformaCounts={};
+var plataformaTotal=0;
+function plataformaDe(u){ return u.plataforma==="android"?"android":u.plataforma==="ios"?"ios":u.plataforma==="web"?"web":"sindatos"; }
+function renderPlatformChips(){
+  var box=$("#platform-counts"); if(!box) return;
+  var c=plataformaCounts;
+  function chip(key,label,count,cls){
+    var act=filtroPlataforma===key;
+    return '<button title="Mostrar solo: '+label+'" onclick="filtrarPlataforma(\''+key+'\')" class="badge '+cls+'" style="cursor:pointer;border:none;'+(act?'outline:2px solid #8b5e3c;outline-offset:1px;font-weight:bold':'')+'">'+label+': '+count+'</button>';
+  }
+  var n=plataformaUsuarios.filter(function(u){ return filtroPlataforma==="todos"||plataformaDe(u)===filtroPlataforma; }).length;
+  box.innerHTML=
+    chip("android","📱 Android",c.android||0,"ok")+
+    chip("ios","🍎 iOS",c.ios||0,"ok")+
+    chip("web","🌐 Web",c.web||0,"ok")+
+    chip("sindatos","Sin datos",c.unknown||0,"warn")+
+    chip("todos","Total",plataformaTotal,"")+
+    '<div style="width:100%;font-size:.85rem;color:var(--cocoa-soft)">Mostrando '+n+' de '+plataformaTotal+' usuarios</div>';
+}
+function renderPlatformTable(){
+  var tb=$("#platform-body"); if(!tb) return;
+  var list=plataformaUsuarios.filter(function(u){ return filtroPlataforma==="todos"||plataformaDe(u)===filtroPlataforma; });
+  tb.innerHTML=list.map(function(u){
+    return '<tr><td>'+esc(u.nombre||"—")+'</td><td>'+esc(u.pais||"—")+'</td><td>'+esc(platformLabel(u.plataforma))+'</td><td>'+esc(u.ultimaConexionTexto||"—")+'</td></tr>';
+  }).join("")||'<tr><td colspan="4">Sin usuarios en esta plataforma</td></tr>';
+}
+function filtrarPlataforma(p){
+  filtroPlataforma=p;
+  renderPlatformChips();
+  renderPlatformTable();
+}
 async function loadAdminReports(){
   try{
     var d=await api("GET","/api/admin/reports/platforms");
-    var c=d.counts||{};
-    var box=$("#platform-counts");
-    if(box) box.innerHTML=
-      '<span class="badge ok">📱 Android: '+(c.android||0)+'</span> '+
-      '<span class="badge ok">🍎 iOS: '+(c.ios||0)+'</span> '+
-      '<span class="badge ok">🌐 Web: '+(c.web||0)+'</span> '+
-      '<span class="badge warn">Sin datos: '+(c.unknown||0)+'</span> '+
-      '<span class="badge">Total: '+(d.total||0)+'</span>';
-    var tb=$("#platform-body");
-    if(tb) tb.innerHTML=(d.usuarios||[]).map(function(u){
-      return '<tr><td>'+esc(u.nombre||"—")+'</td><td>'+esc(u.pais||"—")+'</td><td>'+esc(platformLabel(u.plataforma))+'</td><td>'+esc(u.ultimaConexionTexto||"—")+'</td></tr>';
-    }).join("")||'<tr><td colspan="4">Sin usuarios</td></tr>';
+    plataformaCounts=d.counts||{};
+    plataformaTotal=d.total||0;
+    plataformaUsuarios=d.usuarios||[];
+    renderPlatformChips();
+    renderPlatformTable();
   }catch(e){
     var b2=$("#platform-counts"); if(b2) b2.innerHTML='<p style="color:#a33">Error cargando plataformas</p>';
   }
