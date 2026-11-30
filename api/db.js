@@ -1114,6 +1114,70 @@ async function migrate() {
   } catch (e) {
     console.error("[db] migración play_purchases:", e.message);
   }
+
+  /* Migración: reportes de admin + correo masivo (30 nov 2026).
+   * - users.platform: 'android' | 'ios' | 'web' | NULL (sin datos). La app
+   *   la manda al registrarse/entrar (cambio móvil en la versión DESPUÉS
+   *   de la v10); el reporte muestra "Sin datos" mientras sea NULL.
+   * - users.last_login_at: última conexión real (login). last_seen NO
+   *   sirve: se actualiza en CADA petición autenticada (requireAuth).
+   * - admin_message_templates: 23 mensajes preescritos (semilla en
+   *   message-templates-seed.js). Solo el admin los modifica.
+   * - admin_email_log: registro de cada envío masivo del admin. */
+  try {
+    const colsR = await tableCols("users");
+    if (!colsR.includes("platform")) {
+      await db.exec("ALTER TABLE users ADD COLUMN platform TEXT");
+      console.log("[db] migración: columna users.platform agregada");
+    }
+    if (!colsR.includes("last_login_at")) {
+      await db.exec("ALTER TABLE users ADD COLUMN last_login_at TEXT");
+      console.log("[db] migración: columna users.last_login_at agregada");
+    }
+    await db.exec(`
+      CREATE TABLE IF NOT EXISTS admin_message_templates (
+        id           INTEGER PRIMARY KEY AUTOINCREMENT,
+        occasion_key TEXT NOT NULL UNIQUE,
+        occasion     TEXT NOT NULL,
+        country      TEXT,
+        month        INTEGER,
+        day          INTEGER,
+        day_rule     TEXT,
+        subject      TEXT NOT NULL,
+        body         TEXT NOT NULL,
+        created_at   TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at   TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE TABLE IF NOT EXISTS admin_email_log (
+        id             INTEGER PRIMARY KEY AUTOINCREMENT,
+        template_id    INTEGER,
+        subject        TEXT NOT NULL,
+        body           TEXT NOT NULL,
+        recipient_count INTEGER NOT NULL DEFAULT 0,
+        sent_count     INTEGER NOT NULL DEFAULT 0,
+        failed_count   INTEGER NOT NULL DEFAULT 0,
+        sent_by        INTEGER,
+        created_at     TEXT NOT NULL DEFAULT (datetime('now')),
+        FOREIGN KEY (template_id) REFERENCES admin_message_templates(id) ON DELETE SET NULL,
+        FOREIGN KEY (sent_by) REFERENCES users(id) ON DELETE SET NULL
+      );
+      CREATE INDEX IF NOT EXISTS idx_email_log_created ON admin_email_log(created_at);
+    `);
+    // Semilla: las 23 plantillas (INSERT OR IGNORE por occasion_key:
+    // si el admin ya editó una, la migración NO la sobrescribe).
+    const { TEMPLATES } = require("./message-templates-seed");
+    for (const t of TEMPLATES) {
+      await db.run(
+        `INSERT OR IGNORE INTO admin_message_templates
+           (occasion_key, occasion, country, month, day, day_rule, subject, body)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
+      , t.occasion_key, t.occasion, t.country, t.month, t.day, t.day_rule, t.subject, t.body);
+    }
+    const nTpl = (await db.get("SELECT COUNT(*) AS n FROM admin_message_templates")).n;
+    console.log("[db] migración: tablas admin_message_templates y admin_email_log listas (" + nTpl + " plantillas)");
+  } catch (e) {
+    console.error("[db] migración reportes/correo masivo:", e.message);
+  }
 }
 
 /* ready: se resuelve cuando las migraciones terminan. server.js la espera

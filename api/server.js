@@ -18,6 +18,7 @@ const journalRouter = require("./routes/journal");
 const { router: billingRouter, webhookHandler, paypalConfigured } = require("./routes/billing");
 const { router: playBillingRouter, playConfigured } = require("./routes/play-billing");
 const { router: adminRouter } = require("./routes/admin");
+const { router: adminReportsRouter } = require("./routes/admin-reports");
 const { router: communityRouter, processDueReposts } = require("./routes/community");
 const { router: topicsRouter } = require("./routes/topics");
 const { router: dmRouter } = require("./routes/dm");
@@ -132,6 +133,7 @@ app.use("/api/journal", journalRouter);
 app.use("/api", billingRouter); // /api/paypal/*
 app.use("/api/billing", playBillingRouter); // /api/billing/play/* (Google Play Billing)
 app.use("/api/admin", adminRouter); // /api/admin/* (solo administradores)
+app.use("/api/admin", adminReportsRouter); // /api/admin/reports/* + /api/admin/bulk-email/* + /api/admin/message-templates/* (solo admin)
 app.use("/api/admin", dailyAdminRouter); // POST /api/admin/daily-notifications (solo admin)
 app.use("/api/notifications", notificationsRouter); // /api/notifications/* (avisos del usuario)
 app.use("/api/community", communityRouter); // /api/community/* (comunidad anónima)

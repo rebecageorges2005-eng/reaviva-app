@@ -310,6 +310,11 @@ router.post("/signup", signupLimiter, ah(async (req, res) => {
   if (!country)
     return res.status(400).json({ error: "Elige tu país" });
 
+  // Plataforma: la app la manda ('android' | 'ios'); la web manda 'web' o nada.
+  // Se guarda en users.platform para el reporte de descargas por plataforma.
+  const platformRaw = String(req.body?.platform || "").trim().toLowerCase();
+  const platform = ["android", "ios", "web"].includes(platformRaw) ? platformRaw : null;
+
   const exists = await db.get("SELECT id FROM users WHERE email = ?", email);
   if (exists) return res.status(409).json({ error: "Ese correo ya está registrado" });
 
@@ -341,7 +346,7 @@ router.post("/signup", signupLimiter, ah(async (req, res) => {
     }
     if (refUser) referredBy = refUser.id;
   }
-  const info = await db.run("INSERT INTO users (email, name, password_hash, email_verified, verification_token, referred_by, birthdate, gender, country) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?)", email, name, hash, token, referredBy, birthdate, gender, country);
+  const info = await db.run("INSERT INTO users (email, name, password_hash, email_verified, verification_token, referred_by, birthdate, gender, country, platform) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?)", email, name, hash, token, referredBy, birthdate, gender, country, platform);
   const row = await db.get("SELECT * FROM users WHERE id = ?", info.lastInsertRowid);
   trackUserIp(row.id, req); // registra IP y país (asíncrono)
 
@@ -531,6 +536,15 @@ router.post("/login", loginLimiter, ah(async (req, res) => {
 
   trackUserIp(row.id, req); // actualiza IP y país (asíncrono)
   notifyNewLogin(row, req); // alerta por correo si la IP cambió (background)
+  // Plataforma + última conexión real (last_login_at). last_seen se
+  // actualiza en CADA petición autenticada; last_login_at SOLO al entrar.
+  // La plataforma que manda la app en el login actualiza la del registro.
+  const platformRaw = String(req.body?.platform || "").trim().toLowerCase();
+  const platform = ["android", "ios", "web"].includes(platformRaw) ? platformRaw : null;
+  try {
+    if (platform) await db.run("UPDATE users SET platform = ?, last_login_at = datetime('now') WHERE id = ?", platform, row.id);
+    else await db.run("UPDATE users SET last_login_at = datetime('now') WHERE id = ?", row.id);
+  } catch (e) { /* no bloquea el login */ }
   // (Sin aviso público cuando el admin se conecta — decisión de Georges:
   // nadie debe saber cuándo el administrador está conectado.)
   res.json({ token: signToken(row), user: publicUser(row) });
@@ -613,7 +627,7 @@ router.post("/login-with-code", loginLimiter, ah(async (req, res) => {
   await db.run("UPDATE password_reset_codes SET used = 1 WHERE id = ?", rec.id);
   // Limpia el bloqueo de 48h: el usuario demostró ser el dueño del correo.
   try {
-    await db.run("UPDATE users SET failed_logins = 0, locked_until = NULL WHERE id = ?", row.id);
+    await db.run("UPDATE users SET failed_logins = 0, locked_until = NULL, last_login_at = datetime('now') WHERE id = ?", row.id);
   } catch (e) {}
   clearFailedLogins(getClientIp(req));
 
@@ -711,6 +725,7 @@ router.post("/admin-login", loginLimiter, ah(async (req, res) => {
   }
 
   trackUserIp(row.id, req); // registra IP y país (asíncrono)
+  try { await db.run("UPDATE users SET last_login_at = datetime('now') WHERE id = ?", row.id); } catch (e) {}
   res.json({ token: signToken(row), user: publicUser(row) });
 }));
 
