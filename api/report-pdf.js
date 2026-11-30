@@ -183,12 +183,20 @@ function buildActivityPdf(opts) {
       doc.moveDown(0.8);
     }
 
-    /* Estampar encabezado + pie en TODAS las páginas (incluida la primera). */
+    /* Estampar encabezado + pie en TODAS las páginas (incluida la primera).
+     * El pie va en y=790/802, por debajo del margen inferior (maxY=775.89):
+     * doc.text() ahí dispara un salto de página y el pie cae en una página
+     * nueva al final (cada text() agregaba una página: el PDF salía con
+     * el triple de hojas y el pie solo en las impares del final). Por eso
+     * se pone margins.bottom=0 mientras se estampa cada página. */
     const range = doc.bufferedPageRange();
     for (let i = range.start; i < range.start + range.count; i++) {
       doc.switchToPage(i);
+      const oldBottom = doc.page.margins.bottom;
+      doc.page.margins.bottom = 0;
       drawHeader(doc);
       drawFooter(doc, i + 1);
+      doc.page.margins.bottom = oldBottom;
     }
     doc.end();
   });
