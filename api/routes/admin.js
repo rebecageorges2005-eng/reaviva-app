@@ -3,6 +3,7 @@
  * Todas las rutas exigen is_admin === 1 (middleware requireAdmin).
  * Endpoints:
  *   GET  /api/admin/stats            → resumen general
+ *   GET  /api/admin/db-size           → tamaño de la base (límite Turso 5 GB)
  *   GET  /api/admin/growth           → últimos 30 días (gráfico de crecimiento)
  *   GET  /api/admin/users            → lista de usuarios con su plan
  *   GET  /api/admin/users/:id        → detalle de un usuario
@@ -156,6 +157,28 @@ router.get("/play-stats", requireAdmin, ah(async (req, res) => {
     "SELECT product_id, amount_usd, created_at FROM play_purchases WHERE status = 'granted' ORDER BY created_at DESC LIMIT 1"
   );
   res.json({ totalPagos, porProducto, ultimoPago: ultimoPago || null });
+}));
+
+/* ---------- GET /api/admin/db-size ----------
+ * Tamaño real de la base de datos (Turso gratis = 5 GB por base).
+ * PRAGMA page_count × PRAGMA page_size. En Turso el PRAGMA corre contra
+ * la base remota; en local, contra el archivo (verificado: el producto
+ * coincide exactamente con el tamaño del archivo). Sirve al medidor del
+ * panel para avisar antes de que la base se llene. */
+router.get("/db-size", requireAdmin, ah(async (req, res) => {
+  const LIMIT_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB, plan gratis de Turso
+  const pc = await db.get("PRAGMA page_count");
+  const ps = await db.get("PRAGMA page_size");
+  const pageCount = Number(pc && pc.page_count) || 0;
+  const pageSize = Number(ps && ps.page_size) || 0;
+  const bytes = pageCount * pageSize;
+  res.json({
+    bytes,
+    mb: Math.round((bytes / 1024 / 1024) * 100) / 100,
+    limitBytes: LIMIT_BYTES,
+    limitGb: 5,
+    percent: Math.round((bytes / LIMIT_BYTES) * 10000) / 100,
+  });
 }));
 
 /* ---------- GET /api/admin/growth ----------
@@ -370,7 +393,7 @@ router.get("/users/:id", requireAdmin, ah(async (req, res) => {
 
   const communityCount = (await db.get("SELECT COUNT(*) AS n FROM community_comments WHERE user_id = ?", id)).n;
   const communityRows = await db.all(
-      "SELECT id, text, msg_type, created_at, hidden FROM community_comments WHERE user_id = ? ORDER BY created_at DESC LIMIT 10"
+      "SELECT id, text, msg_type, photo_data, deleted_at, created_at, hidden FROM community_comments WHERE user_id = ? ORDER BY created_at DESC LIMIT 10"
     , id);
 
   const topicsRows = await db.all("SELECT id, name, created_at, expires_at FROM chat_topics WHERE user_id = ? ORDER BY created_at DESC LIMIT 20", id);
@@ -450,7 +473,10 @@ router.get("/users/:id", requireAdmin, ah(async (req, res) => {
       mensajes: communityRows.map((c) => ({
         id: c.id,
         texto: c.msg_type === "photo" ? "📷 Foto" : (c.text || "").slice(0, 200),
+        tipo: c.msg_type || "text",
+        foto: c.msg_type === "photo" ? (c.photo_data || null) : null,
         fecha: fmtDateTime(c.created_at),
+        eliminadoEl: c.deleted_at ? fmtFechaAbs(c.deleted_at) : null,
         oculto: c.hidden === 1,
       })),
       temas: topicsRows.map((t) => ({
@@ -1057,7 +1083,7 @@ router.post("/messages", requireAdmin, ah(async (req, res) => {
  * del autor (solo el admin puede ver quién escribió qué). */
 router.get("/community", requireAdmin, ah(async (req, res) => {
   const rows = await db.all(
-      `SELECT c.id, c.user_id, c.text, c.created_at, c.hidden,
+      `SELECT c.id, c.user_id, c.text, c.msg_type, c.photo_data, c.deleted_at, c.created_at, c.hidden,
               u.name AS nombre, u.email
        FROM community_comments c
        LEFT JOIN users u ON u.id = c.user_id
@@ -1067,8 +1093,11 @@ router.get("/community", requireAdmin, ah(async (req, res) => {
   res.json({
     comentarios: rows.map((c) => ({
       id: c.id,
-      texto: c.text,
+      texto: c.msg_type === "photo" ? "📷 Foto" : (c.text || ""),
+      tipo: c.msg_type || "text",
+      foto: c.msg_type === "photo" ? (c.photo_data || null) : null,
       fecha: c.created_at,
+      eliminadoEl: c.deleted_at ? fmtFechaAbs(c.deleted_at) : null,
       oculto: c.hidden === 1,
       usuarioId: c.user_id,
       nombre: c.nombre || "(eliminado)",
@@ -1286,9 +1315,12 @@ router.get("/users/:id/dms", requireAdmin, ah(async (req, res) => {
        ORDER BY other.name`
     , id, id);
 
-  const conversations = peers.map(async (p) => {
+  /* await Promise.all: peers.map con callback async devuelve promesas;
+   * sin él, res.json serializaba [{}, {}] y el visor de DMs del panel
+   * quedaba vacío (bug latente, descubierto al añadir las fotos). */
+  const conversations = await Promise.all(peers.map(async (p) => {
     const msgs = await db.all(
-        `SELECT id, from_user_id, to_user_id, text, created_at, read_at, expires_at
+        `SELECT id, from_user_id, to_user_id, text, msg_type, file_data, deleted_at, created_at, read_at, expires_at
          FROM private_messages
          WHERE (from_user_id = ? AND to_user_id = ?)
             OR (from_user_id = ? AND to_user_id = ?)
@@ -1304,14 +1336,17 @@ router.get("/users/:id/dms", requireAdmin, ah(async (req, res) => {
         de: m.from_user_id === id ? "usuario" : "contraparte",
         deId: m.from_user_id,
         texto: m.text,
+        tipo: m.msg_type || "text",
+        foto: m.msg_type === "photo" ? (m.file_data || null) : null,
         fecha: fmtDateTime(m.created_at),
         leido: !!m.read_at,
+        eliminadoEl: m.deleted_at ? fmtFechaAbs(m.deleted_at) : null,
         expirado: m.expires_at
           ? new Date(String(m.expires_at).replace(" ", "T") + "Z").getTime() < Date.now()
           : false,
       })),
     };
-  });
+  }));
 
   res.json({ ok: true, usuario: { id: u.id, nombre: u.name, email: u.email }, conversaciones: conversations });
 }));
@@ -1384,7 +1419,7 @@ router.delete("/users/:id/flags", requireAdmin, ah(async (req, res) => {
 router.get("/community/recent", requireAdmin, ah(async (req, res) => {
   const limit = Math.min(100, Math.max(1, Number(req.query.limit) || 50));
   const rows = await db.all(
-      `SELECT c.id, c.user_id, c.text, c.created_at, c.msg_type, c.hidden,
+      `SELECT c.id, c.user_id, c.text, c.created_at, c.msg_type, c.photo_data, c.deleted_at, c.hidden,
               u.name, u.email, u.is_admin
        FROM community_comments c
        JOIN users u ON u.id = c.user_id
@@ -1401,7 +1436,9 @@ router.get("/community/recent", requireAdmin, ah(async (req, res) => {
       esAdmin: c.is_admin === 1,
       texto: c.msg_type === "photo" ? "📷 Foto" : (c.text || ""),
       tipo: c.msg_type,
+      foto: c.msg_type === "photo" ? (c.photo_data || null) : null,
       fecha: fmtDateTime(c.created_at),
+      eliminadoEl: c.deleted_at ? fmtFechaAbs(c.deleted_at) : null,
       oculto: c.hidden === 1,
     })),
   });

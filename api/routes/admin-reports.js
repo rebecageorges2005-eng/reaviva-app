@@ -114,9 +114,13 @@ function periodRange(days) {
 
 /* ---------- actividad de un usuario en un rango ---------- */
 
-async function collectUserActivity(userId, fromUtc, toUtc) {
+async function collectUserActivity(userId, fromUtc, toUtc, opts) {
   const eventos = [];
   const resumen = { registro: null, dias: 0, pagos: 0, rv: 0, mensajes: 0, trivia: 0, menciones: 0 };
+  /* fotos: incluir el data URL de las fotos de DMs y comunidad en los
+   * eventos (solo lo pide el PDF de conversación: en el JSON de actividad
+   * del mes no van, para no inflar la respuesta con megabytes de imágenes). */
+  const conFotos = !!(opts && opts.fotos);
 
   /* Las 10 consultas en paralelo: en serie eran ~11 viajes seguidos a
    * Turso por usuario (~22 s para 29 usuarios); en paralelo, ~1 viaje. */
@@ -145,10 +149,10 @@ async function collectUserActivity(userId, fromUtc, toUtc) {
       "SELECT credits_used, reason, created_at FROM credit_spending WHERE user_id = ? AND created_at >= ? AND created_at < ? ORDER BY created_at ASC"
     , userId, fromUtc, toUtc),
     db.all(
-      "SELECT text, msg_type, created_at FROM community_comments WHERE user_id = ? AND created_at >= ? AND created_at < ? ORDER BY created_at ASC"
+      "SELECT text, msg_type, photo_data, deleted_at, created_at FROM community_comments WHERE user_id = ? AND created_at >= ? AND created_at < ? ORDER BY created_at ASC"
     , userId, fromUtc, toUtc),
     db.all(
-      `SELECT m.from_user_id, m.to_user_id, m.text, m.created_at, u.name AS peer_name
+      `SELECT m.from_user_id, m.to_user_id, m.text, m.msg_type, m.file_data, m.deleted_at, m.created_at, u.name AS peer_name
        FROM private_messages m
        LEFT JOIN users u ON u.id = CASE WHEN m.from_user_id = ? THEN m.to_user_id ELSE m.from_user_id END
        WHERE (m.from_user_id = ? OR m.to_user_id = ?) AND m.created_at >= ? AND m.created_at < ?
@@ -209,17 +213,22 @@ async function collectUserActivity(userId, fromUtc, toUtc) {
     resumen.mensajes++;
     eventos.push({
       fecha: c.created_at, tipo: "Mensaje comunidad",
-      detalle: c.msg_type === "photo" ? "Foto publicada" : String(c.text || "").slice(0, 120),
+      detalle: (c.msg_type === "photo" ? "Foto publicada" : String(c.text || "").slice(0, 120)) +
+        (c.deleted_at ? " · 🗑️ Eliminado el " + fmtFechaAbs(c.deleted_at) : ""),
+      ...(conFotos && c.msg_type === "photo" && c.photo_data ? { foto: c.photo_data } : {}),
     });
   }
 
   for (const m of dms) {
     resumen.mensajes++;
     const peer = m.peer_name || "usuario";
+    const esFoto = m.msg_type === "photo";
     eventos.push({
       fecha: m.created_at,
       tipo: m.from_user_id === userId ? "DM enviado" : "DM recibido",
-      detalle: (m.from_user_id === userId ? "a " : "de ") + peer + ": " + String(m.text || "").slice(0, 120),
+      detalle: (m.from_user_id === userId ? "a " : "de ") + peer + ": " + (esFoto ? "📷 Foto" : String(m.text || "").slice(0, 120)) +
+        (m.deleted_at ? " · 🗑️ Eliminado el " + fmtFechaAbs(m.deleted_at) : ""),
+      ...(conFotos && esFoto && m.file_data ? { foto: m.file_data } : {}),
     });
   }
 
@@ -245,11 +254,12 @@ async function collectUserActivity(userId, fromUtc, toUtc) {
   return { resumen, eventos: truncado ? eventos.slice(0, MAX_EVENTS_PER_USER) : eventos, truncado };
 }
 
-/* Bloque de usuario para JSON y PDF. */
-async function userBlock(row, fromUtc, toUtc) {
+/* Bloque de usuario para JSON y PDF. opts.fotos: incluir las fotos de
+ * DMs y comunidad en los eventos (solo el PDF de conversación lo pide). */
+async function userBlock(row, fromUtc, toUtc, opts) {
   const [sub, act] = await Promise.all([
     db.get("SELECT plan, status FROM paypal_subscriptions WHERE email = ?", String(row.email || "").toLowerCase()),
-    collectUserActivity(row.id, fromUtc, toUtc),
+    collectUserActivity(row.id, fromUtc, toUtc, opts),
   ]);
   const info = planInfo(row, sub);
   return {
@@ -437,7 +447,7 @@ router.get("/reports/conversation/:id.pdf", requireAdmin, ah(async (req, res) =>
   , id);
   if (!row) return res.status(404).json({ error: "Usuario no encontrado" });
   const [from, to] = laPazDayRange(date);
-  const b = await userBlock(row, from, to);
+  const b = await userBlock(row, from, to, { fotos: true });
   // Solo eventos de conversación (DMs + comunidad) para este PDF.
   const convEventos = b.eventos.filter((e) =>
     e.tipo === "DM enviado" || e.tipo === "DM recibido" || e.tipo === "Mensaje comunidad");
@@ -464,7 +474,7 @@ router.get("/reports/conversation/:id", requireAdmin, ah(async (req, res) => {
   const [from, to] = laPazDayRange(date);
 
   const comm = await db.all(
-    "SELECT text, msg_type, created_at FROM community_comments WHERE user_id = ? AND created_at >= ? AND created_at < ? ORDER BY created_at ASC"
+    "SELECT text, msg_type, photo_data, deleted_at, created_at FROM community_comments WHERE user_id = ? AND created_at >= ? AND created_at < ? ORDER BY created_at ASC"
   , id, from, to);
 
   const peers = await db.all(
@@ -480,7 +490,7 @@ router.get("/reports/conversation/:id", requireAdmin, ah(async (req, res) => {
   const conversaciones = [];
   for (const p of peers) {
     const msgs = await db.all(
-        `SELECT id, from_user_id, text, created_at
+        `SELECT id, from_user_id, text, msg_type, file_data, deleted_at, created_at
          FROM private_messages
          WHERE ((from_user_id = ? AND to_user_id = ?) OR (from_user_id = ? AND to_user_id = ?))
            AND created_at >= ? AND created_at < ?
@@ -495,6 +505,9 @@ router.get("/reports/conversation/:id", requireAdmin, ah(async (req, res) => {
         id: m.id,
         de: m.from_user_id === id ? "usuario" : "contraparte",
         texto: m.text,
+        tipo: m.msg_type || "text",
+        foto: m.msg_type === "photo" ? (m.file_data || null) : null,
+        eliminadoEl: m.deleted_at ? fmtFechaAbs(m.deleted_at) : null,
         fecha: m.created_at,
       })),
     });
@@ -504,6 +517,9 @@ router.get("/reports/conversation/:id", requireAdmin, ah(async (req, res) => {
     usuario: { id: u.id, nombre: u.name, email: u.email },
     comunidad: comm.map((c) => ({
       texto: c.msg_type === "photo" ? "Foto publicada" : (c.text || ""),
+      tipo: c.msg_type || "text",
+      foto: c.msg_type === "photo" ? (c.photo_data || null) : null,
+      eliminadoEl: c.deleted_at ? fmtFechaAbs(c.deleted_at) : null,
       fecha: c.created_at,
     })),
     conversaciones,
