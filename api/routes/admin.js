@@ -4,6 +4,8 @@
  * Endpoints:
  *   GET  /api/admin/stats            → resumen general
  *   GET  /api/admin/db-size           → tamaño de la base (límite Turso 5 GB)
+ *   GET  /api/admin/db-size/detail    → desglose: fotos, audios, archivos,
+ *                                        textos y resto (sistema/espacio libre)
  *   GET  /api/admin/growth           → últimos 30 días (gráfico de crecimiento)
  *   GET  /api/admin/users            → lista de usuarios con su plan
  *   GET  /api/admin/users/:id        → detalle de un usuario
@@ -178,6 +180,79 @@ router.get("/db-size", requireAdmin, ah(async (req, res) => {
     limitBytes: LIMIT_BYTES,
     limitGb: 5,
     percent: Math.round((bytes / LIMIT_BYTES) * 10000) / 100,
+  });
+}));
+
+/* ---------- GET /api/admin/db-size/detail ----------
+ * Desglose de qué consume la base: fotos, audios, archivos, textos y
+ * resto (sistema: perfiles, progreso, trivia, pagos, plantillas…).
+ * Mide con SUM(LENGTH(columna)) el contenido real guardado; el resto es
+ * el total (PRAGMA) menos la suma, porque el archivo incluye páginas
+ * libres, índices y esquema. Las fotos son data URLs base64: LENGTH
+ * cuenta lo guardado, que es lo que ocupa en la base.
+ * Crecimiento: por categoría, bytes creados en los últimos 7 y 30 días
+ * (created_at del contenido). Las fotos de perfil/portada no tienen
+ * fecha de subida, así que no entran en el crecimiento, solo en el total.
+ * mayorCrecimiento = la categoría que más creció en los últimos 7 días. */
+router.get("/db-size/detail", requireAdmin, ah(async (req, res) => {
+  const LIMIT_BYTES = 5 * 1024 * 1024 * 1024; // 5 GB, plan gratis de Turso
+  const pc = await db.get("PRAGMA page_count");
+  const ps = await db.get("PRAGMA page_size");
+  const total = (Number(pc && pc.page_count) || 0) * (Number(ps && ps.page_size) || 0);
+  const one = async (sql) => {
+    const r = await db.get(sql);
+    return { bytes: Number(r && r.b) || 0, count: Number(r && r.n) || 0, b7: Number(r && r.b7) || 0, b30: Number(r && r.b30) || 0 };
+  };
+  const g7 = "COALESCE(SUM(CASE WHEN created_at >= datetime('now','-7 days') THEN LENGTH(%COL%) ELSE 0 END),0) AS b7";
+  const g30 = "COALESCE(SUM(CASE WHEN created_at >= datetime('now','-30 days') THEN LENGTH(%COL%) ELSE 0 END),0) AS b30";
+  const withGrowth = (col, where) =>
+    `SELECT COALESCE(SUM(LENGTH(${col})),0) AS b, COUNT(*) AS n, ${g7.replaceAll("%COL%", col)}, ${g30.replaceAll("%COL%", col)} FROM %TBL%${where ? " WHERE " + where : ""}`;
+  const [alb, comFoto, dmFoto, perfil, portada, menciones, audios, archivos, dmTexto, comTexto] = await Promise.all([
+    one(withGrowth("photo", "").replace("%TBL%", "album_photos")),
+    one(withGrowth("photo_data", "msg_type = 'photo' AND photo_data IS NOT NULL").replace("%TBL%", "community_comments")),
+    one(withGrowth("file_data", "msg_type = 'photo'").replace("%TBL%", "private_messages")),
+    one("SELECT COALESCE(SUM(LENGTH(photo)),0) AS b, COUNT(photo) AS n FROM users"),
+    one("SELECT COALESCE(SUM(LENGTH(cover_photo)),0) AS b, COUNT(cover_photo) AS n FROM users"),
+    one(withGrowth("image", "").replace("%TBL%", "video_mention_images")),
+    one(withGrowth("audio_data", "msg_type = 'voice'").replace("%TBL%", "private_messages")),
+    one(withGrowth("file_data", "msg_type = 'file'").replace("%TBL%", "private_messages")),
+    one(withGrowth("text", "").replace("%TBL%", "private_messages")),
+    one(withGrowth("text", "").replace("%TBL%", "community_comments")),
+  ]);
+  const fotos = {
+    bytes: alb.bytes + comFoto.bytes + dmFoto.bytes + perfil.bytes + portada.bytes + menciones.bytes,
+    count: alb.count + comFoto.count + dmFoto.count + perfil.count + portada.count + menciones.count,
+    b7: alb.b7 + comFoto.b7 + dmFoto.b7 + menciones.b7,
+    b30: alb.b30 + comFoto.b30 + dmFoto.b30 + menciones.b30,
+  };
+  const textos = { bytes: dmTexto.bytes + comTexto.bytes, count: dmTexto.count + comTexto.count, b7: dmTexto.b7 + comTexto.b7, b30: dmTexto.b30 + comTexto.b30 };
+  const restoBytes = Math.max(0, total - fotos.bytes - audios.bytes - archivos.bytes - textos.bytes);
+  const mbOf = (b) => Math.round((b / 1024 / 1024) * 100) / 100;
+  const mk = (clave, nombre, c) => ({
+    clave, nombre, bytes: c.bytes, count: c.count,
+    mb: mbOf(c.bytes),
+    percent: total ? Math.round((c.bytes / total) * 1000) / 10 : 0,
+    crec7d: c.b7 || 0, crec7dMb: mbOf(c.b7 || 0),
+    crec30d: c.b30 || 0, crec30dMb: mbOf(c.b30 || 0),
+  });
+  const cats = [
+    mk("fotos", "📷 Fotos", fotos),
+    mk("audios", "🎙️ Audios", audios),
+    mk("archivos", "📎 Archivos", archivos),
+    mk("textos", "💬 Mensajes de texto", textos),
+    mk("resto", "🗄️ Sistema y resto", { bytes: restoBytes, count: 0, b7: 0, b30: 0 }),
+  ];
+  const mayor = cats.slice(0, 4).reduce((m, c) => (c.crec7d > (m ? m.crec7d : 0) ? c : m), null);
+  res.json({
+    bytes: total,
+    mb: mbOf(total),
+    limitBytes: LIMIT_BYTES,
+    limitGb: 5,
+    percent: Math.round((total / LIMIT_BYTES) * 10000) / 100,
+    mayorCrecimiento: mayor && mayor.crec7d > 0
+      ? { clave: mayor.clave, nombre: mayor.nombre, crec7d: mayor.crec7d, crec7dMb: mayor.crec7dMb }
+      : null,
+    categorias: cats,
   });
 }));
 
