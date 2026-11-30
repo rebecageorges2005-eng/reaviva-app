@@ -141,6 +141,23 @@ router.get("/stats", requireAdmin, ah(async (req, res) => {
   });
 }));
 
+/* ---------- GET /api/admin/play-stats ----------
+ * Pagos de Google Play verificados (tabla play_purchases).
+ * totalPagos = compras con status 'granted' (suscripciones activas + todos
+ * los packs RV; una renovación con el mismo token NO suma otra fila).
+ * La compra de prueba de zoe (cancelada por Google) queda 'expired' y NO
+ * cuenta. Sirve al recordatorio "a los 5 pagos, pagar el servidor". */
+router.get("/play-stats", requireAdmin, ah(async (req, res) => {
+  const totalPagos = (await db.get("SELECT COUNT(*) AS n FROM play_purchases WHERE status = 'granted'")).n;
+  const porProducto = await db.all(
+    "SELECT product_id, COUNT(*) AS n FROM play_purchases WHERE status = 'granted' GROUP BY product_id ORDER BY n DESC"
+  );
+  const ultimoPago = await db.get(
+    "SELECT product_id, amount_usd, created_at FROM play_purchases WHERE status = 'granted' ORDER BY created_at DESC LIMIT 1"
+  );
+  res.json({ totalPagos, porProducto, ultimoPago: ultimoPago || null });
+}));
+
 /* ---------- GET /api/admin/growth ----------
  * ?days=N — período: 8, 15, 30, 60, 90, 180, 365 (por defecto 30).
  * Si days <= 90 agrupa por día; si days > 90 agrupa por semana
