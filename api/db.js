@@ -1126,7 +1126,9 @@ async function migrate() {
   /* Migración: reportes de admin + correo masivo (30 nov 2026).
    * - users.platform: 'android' | 'ios' | 'web' | NULL (sin datos). La app
    *   la manda al registrarse/entrar (cambio móvil en la versión DESPUÉS
-   *   de la v10); el reporte muestra "Sin datos" mientras sea NULL.
+   *   de la v10); la WEB la manda desde app.js v105; el reporte muestra
+   *   "Sin datos" mientras sea NULL. Backfill único (abajo) marca 'web'
+   *   a los registrados antes del 30 nov 2026, que todos entraron por web.
    * - users.last_login_at: última conexión real (login). last_seen NO
    *   sirve: se actualiza en CADA petición autenticada (requireAuth).
    * - admin_message_templates: 23 mensajes preescritos (semilla en
@@ -1141,6 +1143,18 @@ async function migrate() {
     if (!colsR.includes("last_login_at")) {
       await db.exec("ALTER TABLE users ADD COLUMN last_login_at TEXT");
       console.log("[db] migración: columna users.last_login_at agregada");
+    }
+    /* Backfill (30 nov 2026, UNA sola vez): todos los usuarios registrados
+     * hasta hoy entraron por la WEB — la columna platform se creó el 30 nov
+     * y la web aún no la mandaba, así que todos quedaron en "Sin datos"
+     * y el chip Web del reporte marcaba 0. Sin el marcador, cada reinicio
+     * marcaría como web a futuros usuarios de la app móvil que aún no
+     * mandan plataforma (la v11 la manda); por eso el marcador en settings. */
+    const backfilled = await db.get("SELECT value FROM settings WHERE key = 'backfill_platform_web'");
+    if (!backfilled) {
+      const r = await db.run("UPDATE users SET platform = 'web' WHERE platform IS NULL");
+      await db.run("INSERT INTO settings (key, value) VALUES ('backfill_platform_web', '1')");
+      console.log("[db] migración: backfill platform='web' para " + (r.changes || 0) + " usuarios");
     }
     await db.exec(`
       CREATE TABLE IF NOT EXISTS admin_message_templates (
