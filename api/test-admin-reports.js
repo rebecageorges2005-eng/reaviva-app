@@ -20,6 +20,8 @@
  *      log de envíos, y envío con el mailer MOCKEADO en una segunda app
  *      en el mismo proceso (sent=2, destinatarios exactos).
  *   8) Plataforma en signup/login + last_login_at en login.
+ *   9) Tamaño de la base: GET /api/admin/db-size (bytes > 0, mb y %
+ *      coherentes, límite 5 GB; 401 sin token, 403 no-admin).
  *
  * NINGÚN correo real sale en estas pruebas: el servidor corre sin
  * RESEND_API_KEY (el mailer devuelve {sent:false} sin llamar a la red)
@@ -126,6 +128,48 @@ function pdfText(buf) {
   return out;
 }
 
+/* PNG de prueba determinista (32x32, patrón que no comprime a casi nada):
+ * data URL válida para sembrar DMs y mensajes de comunidad con foto. */
+const CRC_TABLE = (() => {
+  const t = new Int32Array(256);
+  for (let n = 0; n < 256; n++) {
+    let c = n;
+    for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+    t[n] = c;
+  }
+  return t;
+})();
+function crc32(buf) {
+  let c = 0xFFFFFFFF;
+  for (let i = 0; i < buf.length; i++) c = CRC_TABLE[(c ^ buf[i]) & 0xFF] ^ (c >>> 8);
+  return (c ^ 0xFFFFFFFF) >>> 0;
+}
+function pngChunk(type, data) {
+  const len = Buffer.alloc(4); len.writeUInt32BE(data.length);
+  const td = Buffer.concat([Buffer.from(type, "ascii"), data]);
+  const crc = Buffer.alloc(4); crc.writeUInt32BE(crc32(td));
+  return Buffer.concat([len, td, crc]);
+}
+function testPngDataUrl(w, h) {
+  const zlib = require("zlib");
+  const raw = Buffer.alloc(h * (1 + w * 3));
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+    const o = y * (1 + w * 3) + 1 + x * 3;
+    raw[o] = (x * 7 + y * 3) % 256; raw[o + 1] = (x * 3 + y * 11) % 256; raw[o + 2] = 200;
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0); ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8; ihdr[9] = 2; ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
+  const png = Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]),
+    pngChunk("IHDR", ihdr),
+    pngChunk("IDAT", zlib.deflateSync(raw)),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
+  return "data:image/png;base64," + png.toString("base64");
+}
+const TEST_PHOTO = testPngDataUrl(32, 32);
+
 function seed() {
   const { DatabaseSync } = require("node:sqlite");
   const bcrypt = require("bcryptjs");
@@ -158,6 +202,9 @@ function seed() {
   db.prepare("INSERT INTO community_comments (user_id, text, created_at) VALUES (?, 'Hola a todos, ¡qué bueno estar aquí!', '2026-11-30 09:30:00')").run(u1);
   db.prepare("INSERT INTO community_comments (user_id, text, created_at) VALUES (?, 'Gracias por el apoyo', '2026-11-30 09:45:00')").run(u2);
   db.prepare(
+    `INSERT INTO community_comments (user_id, text, msg_type, photo_data, created_at) VALUES (?, '', 'photo', ?, '2026-11-30 10:30:00')`
+  ).run(u1, TEST_PHOTO);
+  db.prepare(
     `INSERT INTO private_messages (from_user_id, to_user_id, text, created_at, expires_at)
      VALUES (?, ?, 'Hola Bruno, ¿cómo vas?', '2026-11-30 10:00:00', '2026-12-02 10:00:00')`
   ).run(u1, u2);
@@ -165,6 +212,10 @@ function seed() {
     `INSERT INTO private_messages (from_user_id, to_user_id, text, created_at, expires_at)
      VALUES (?, ?, 'Hola Ana, muy bien', '2026-11-30 10:05:00', '2026-12-02 10:05:00')`
   ).run(u2, u1);
+  db.prepare(
+    `INSERT INTO private_messages (from_user_id, to_user_id, text, msg_type, file_data, created_at, expires_at)
+     VALUES (?, ?, '', 'photo', ?, '2026-11-30 10:15:00', '2026-12-02 10:15:00')`
+  ).run(u1, u2, TEST_PHOTO);
   // trivia_attempts se crea de forma perezosa en routes/trivia.js (no en el
   // arranque): crearla aquí con el mismo esquema para poder sembrar.
   db.exec(`CREATE TABLE IF NOT EXISTS trivia_attempts (
@@ -207,9 +258,13 @@ async function main() {
       "/api/admin/reports/activity.pdf",
       "/api/admin/reports/user/1",
       "/api/admin/reports/conversation/1",
+      "/api/admin/users/1/dms",
+      "/api/admin/community",
+      "/api/admin/community/recent",
       "/api/admin/message-templates",
       "/api/admin/message-templates/upcoming",
       "/api/admin/bulk-email/log",
+      "/api/admin/db-size",
     ]) {
       const r = await api(PORT, "GET", p);
       ok(r.status === 401, `sin token → 401 (${p})`, `status=${r.status}`);
@@ -244,6 +299,18 @@ async function main() {
     ok(ana && String(ana.ultimaConexionTexto || "").includes("30/11/2026"),
       "última conexión de Ana muestra 30/11/2026", JSON.stringify(ana && ana.ultimaConexionTexto));
 
+    // ---- 3b) Tamaño de la base de datos (Turso gratis = 5 GB).
+    const dbSize = await api(PORT, "GET", "/api/admin/db-size", token);
+    ok(dbSize.status === 200, "db-size da 200", `status=${dbSize.status}`);
+    const ds = dbSize.json || {};
+    ok(typeof ds.bytes === "number" && ds.bytes > 0, "db-size bytes > 0", `bytes=${ds.bytes}`);
+    ok(Math.abs(ds.mb - ds.bytes / 1024 / 1024) < 0.01, "db-size mb coherente con bytes", `mb=${ds.mb}`);
+    ok(ds.limitBytes === 5 * 1024 * 1024 * 1024, "db-size límite = 5 GB", `limitBytes=${ds.limitBytes}`);
+    ok(typeof ds.percent === "number" && ds.percent > 0 && ds.percent < 100,
+      "db-size porcentaje entre 0 y 100", `percent=${ds.percent}`);
+    const dbSizeForbidden = await api(PORT, "GET", "/api/admin/db-size", userToken);
+    ok(dbSizeForbidden.status === 403, "db-size no-admin → 403", `status=${dbSizeForbidden.status}`);
+
     // ---- 4) Actividad JSON (mes).
     const act = await api(PORT, "GET", "/api/admin/reports/activity?period=month", token);
     ok(act.status === 200, "activity mes da 200", `status=${act.status}`);
@@ -253,7 +320,7 @@ async function main() {
     ok(t.dias === 1, "activity días = 1", JSON.stringify(t));
     ok(t.pagos === 2, "activity pagos = 2 (pack RV + Play)", JSON.stringify(t));
     ok(t.rv === 3, "activity RV = 3 (1 compra + 2 gastos)", JSON.stringify(t));
-    ok(t.mensajes === 4, "activity mensajes = 4 (2 comunidad + 2 DM)", JSON.stringify(t));
+    ok(t.mensajes === 6, "activity mensajes = 6 (3 comunidad + 3 DM, 2 con foto)", JSON.stringify(t));
     ok(t.trivia === 1, "activity trivia = 1", JSON.stringify(t));
     ok(t.menciones === 1, "activity menciones = 1", JSON.stringify(t));
     const actWeek = await api(PORT, "GET", "/api/admin/reports/activity?period=week", token);
@@ -293,9 +360,9 @@ async function main() {
     const rep30 = await api(PORT, "GET", `/api/admin/reports/user/${u1}?date=2026-11-30`, token);
     ok(rep30.status === 200, "user report 30 nov da 200", `status=${rep30.status}`);
     const r30 = rep30.json.usuario.resumen || {};
-    ok(r30.dias === 0 && r30.pagos === 0 && r30.rv === 1 && r30.mensajes === 3 && r30.trivia === 1 && r30.menciones === 1,
-      "user 30 nov: días 0, pagos 0, RV 1, mensajes 3, trivia 1, menciones 1", JSON.stringify(r30));
-    ok((rep30.json.usuario.eventos || []).length === 6, "user 30 nov trae 6 eventos", `n=${(rep30.json.usuario.eventos || []).length}`);
+    ok(r30.dias === 0 && r30.pagos === 0 && r30.rv === 1 && r30.mensajes === 5 && r30.trivia === 1 && r30.menciones === 1,
+      "user 30 nov: días 0, pagos 0, RV 1, mensajes 5 (2 con foto), trivia 1, menciones 1", JSON.stringify(r30));
+    ok((rep30.json.usuario.eventos || []).length === 8, "user 30 nov trae 8 eventos", `n=${(rep30.json.usuario.eventos || []).length}`);
     const rep29 = await api(PORT, "GET", `/api/admin/reports/user/${u1}?date=2026-11-29`, token);
     const r29 = rep29.json.usuario.resumen || {};
     ok(r29.dias === 1 && r29.pagos === 2 && r29.rv === 2 && r29.mensajes === 0,
@@ -308,10 +375,70 @@ async function main() {
     // ---- 8) Conversación por fecha.
     const conv = await api(PORT, "GET", `/api/admin/reports/conversation/${u1}?date=2026-11-30`, token);
     ok(conv.status === 200, "conversation 30 nov da 200", `status=${conv.status}`);
-    ok((conv.json.comunidad || []).length === 1, "conversación: 1 mensaje de comunidad", JSON.stringify(conv.json.comunidad));
-    ok((conv.json.conversaciones || []).length === 1 && conv.json.conversaciones[0].total === 2,
-      "conversación: 1 DM con Bruno, 2 mensajes", JSON.stringify(conv.json.conversaciones));
-    ok(conv.json.totalMensajes === 3, "conversación totalMensajes = 3", `total=${conv.json.totalMensajes}`);
+    ok((conv.json.comunidad || []).length === 2, "conversación: 2 mensajes de comunidad (1 con foto)", JSON.stringify(conv.json.comunidad));
+    ok((conv.json.conversaciones || []).length === 1 && conv.json.conversaciones[0].total === 3,
+      "conversación: 1 DM con Bruno, 3 mensajes (1 con foto)", JSON.stringify(conv.json.conversaciones));
+    ok(conv.json.totalMensajes === 5, "conversación totalMensajes = 5", `total=${conv.json.totalMensajes}`);
+
+    // ---- 8b) Fotos en DMs y comunidad (reporte, PDF y endpoint admin de DMs).
+    const convFoto = await api(PORT, "GET", `/api/admin/reports/conversation/${u1}?date=2026-11-30`, token);
+    ok(convFoto.status === 200, "conversation con fotos da 200", `status=${convFoto.status}`);
+    const dmFoto = (convFoto.json.conversaciones || [])[0];
+    const msgFoto = (dmFoto.mensajes || []).find((m) => m.tipo === "photo");
+    ok(!!msgFoto && msgFoto.foto === TEST_PHOTO,
+      "DM con foto trae tipo='photo' y su data URL", JSON.stringify(msgFoto && { tipo: msgFoto.tipo, fotoLen: (msgFoto.foto || "").length }));
+    const msgTexto = (dmFoto.mensajes || []).find((m) => m.tipo === "text");
+    ok(!!msgTexto && msgTexto.foto === null, "DM de texto trae tipo='text' y foto=null", "");
+    const commFoto = (convFoto.json.comunidad || []).find((c) => c.tipo === "photo");
+    ok(!!commFoto && commFoto.foto === TEST_PHOTO && commFoto.texto === "Foto publicada",
+      "mensaje de comunidad con foto trae su data URL", JSON.stringify(commFoto && { tipo: commFoto.tipo, fotoLen: (commFoto.foto || "").length }));
+    // Endpoint admin de DMs (requireAdmin): devuelve tipo + foto.
+    const dmsAdmin = await api(PORT, "GET", `/api/admin/users/${u1}/dms`, token);
+    ok(dmsAdmin.status === 200 && (dmsAdmin.json.conversaciones || []).length === 1,
+      "admin dms da 200 con 1 conversación", `status=${dmsAdmin.status}`);
+    const dmsFoto = ((dmsAdmin.json.conversaciones || [])[0].mensajes || []).find((m) => m.tipo === "photo");
+    ok(!!dmsFoto && dmsFoto.foto === TEST_PHOTO && dmsFoto.de === "usuario",
+      "admin dms: el DM con foto trae tipo + foto", JSON.stringify(dmsFoto && { tipo: dmsFoto.tipo, fotoLen: (dmsFoto.foto || "").length }));
+    const dmsNoAuth = await api(PORT, "GET", `/api/admin/users/${u1}/dms`);
+    ok(dmsNoAuth.status === 401, "admin dms sin token → 401", `status=${dmsNoAuth.status}`);
+    const dmsUser = await api(PORT, "GET", `/api/admin/users/${u1}/dms`, userToken);
+    ok(dmsUser.status === 403, "admin dms con usuario no-admin → 403", `status=${dmsUser.status}`);
+    // Admin community + recent devuelven la foto.
+    const commAdmin = await api(PORT, "GET", "/api/admin/community", token);
+    const cFoto = (commAdmin.json.comentarios || []).find((c) => c.tipo === "photo");
+    ok(commAdmin.status === 200 && !!cFoto && cFoto.foto === TEST_PHOTO,
+      "admin community: el comentario con foto trae tipo + foto", `status=${commAdmin.status}`);
+    const recent = await api(PORT, "GET", "/api/admin/community/recent?limit=50", token);
+    const rFoto = (recent.json.mensajes || []).find((m) => m.tipo === "photo");
+    ok(recent.status === 200 && !!rFoto && rFoto.foto === TEST_PHOTO,
+      "admin community/recent: el mensaje con foto trae tipo + foto", `status=${recent.status}`);
+    // PDF de conversación con foto pesa más que el mismo sin foto (builder directo).
+    const baseUser = {
+      nombre: "Ana México", email: "ana@test.com", plan: "CON PLAN", planDetalle: "monthly",
+      ultimaConexionTexto: "30/11/2026 11:00", pais: "México", plataformaTexto: "Android",
+      resumen: { registro: "2026-11-20 10:00:00", dias: 0, pagos: 0, rv: 0, mensajes: 2, trivia: 0, menciones: 0 },
+    };
+    const evSinFoto = [
+      { fecha: "2026-11-30 10:00:00", tipo: "DM enviado", detalle: "a Bruno: Hola" },
+      { fecha: "2026-11-30 10:30:00", tipo: "Mensaje comunidad", detalle: "Foto publicada" },
+    ];
+    const evConFoto = [
+      { fecha: "2026-11-30 10:00:00", tipo: "DM enviado", detalle: "a Bruno: Hola" },
+      { fecha: "2026-11-30 10:30:00", tipo: "Mensaje comunidad", detalle: "Foto publicada", foto: TEST_PHOTO },
+    ];
+    const pdfSin = await buildActivityPdf({ title: "T", subtitle: "S", generatedAt: "2026-11-30 19:00:00", compress: true, summary: [], users: [{ ...baseUser, eventos: evSinFoto }] });
+    const pdfCon = await buildActivityPdf({ title: "T", subtitle: "S", generatedAt: "2026-11-30 19:00:00", compress: true, summary: [], users: [{ ...baseUser, eventos: evConFoto }] });
+    ok(pdfCon.length > pdfSin.length + 100,
+      "PDF de conversación con foto pesa más que el mismo sin foto", `sin=${pdfSin.length} con=${pdfCon.length}`);
+    // PDF con foto corrupta no se rompe.
+    const pdfRoto = await buildActivityPdf({ title: "T", subtitle: "S", generatedAt: "2026-11-30 19:00:00", compress: true, summary: [], users: [{ ...baseUser, eventos: [{ fecha: "2026-11-30 10:30:00", tipo: "Mensaje comunidad", detalle: "Foto publicada", foto: "data:image/png;base64,AAAA" }] }] });
+    ok(pdfRoto.length > 1000 && pdfRoto.slice(0, 5).toString() === "%PDF-",
+      "PDF con foto corrupta sigue siendo válido", `bytes=${pdfRoto.length}`);
+    // PDF por HTTP con fotos: válido y más grande que el de u2 (sin fotos).
+    const pdfConvFoto = await apiRaw(PORT, "GET", `/api/admin/reports/conversation/${u1}.pdf?date=2026-11-30`, token);
+    const pdfConvU2 = await apiRaw(PORT, "GET", `/api/admin/reports/conversation/${u2}.pdf?date=2026-11-30`, token);
+    ok(pdfConvFoto.status === 200 && pdfConvFoto.buf.length > pdfConvU2.buf.length,
+      "conversation.pdf de u1 (con fotos) pesa más que el de u2 (sin fotos)", `u1=${pdfConvFoto.buf.length} u2=${pdfConvU2.buf.length}`);
 
     // ---- 9) Plantillas: 23.
     const tpl = await api(PORT, "GET", "/api/admin/message-templates", token);
