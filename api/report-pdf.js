@@ -18,7 +18,7 @@ const path = require("path");
 const PDFDocument = require("pdfkit");
 
 const FOOTER_TEXT = "ING Georges Myson Jean Baptiste";
-const BRAND = "Reaviva";
+const BRAND = "Reaviva tu Fe";
 
 /* Ruta del logo: web/logo-reporte.png (128x128, derivado de favicon.png
  * para que el PDF no pese 500KB). Si FRONTEND_DIR está configurado se
@@ -125,7 +125,7 @@ function buildActivityPdf(opts) {
       margins: { top: 72, bottom: 66, left: 50, right: 50 },
       bufferPages: true,
       compress,
-      info: { Title: sanitizePdfText(o.title || "Reporte de actividad — Reaviva"), Author: "Reaviva" },
+      info: { Title: sanitizePdfText(o.title || "Reporte de actividad — Reaviva tu Fe"), Author: "Reaviva tu Fe" },
     });
     const chunks = [];
     doc.on("data", (c) => chunks.push(c));

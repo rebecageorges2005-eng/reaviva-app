@@ -379,7 +379,7 @@ async function main() {
     const text = pdfText(direct);
     ok(direct.length > 0 && direct.length < 60000, "PDF directo pesa < 60KB (logo pequeño)", `bytes=${direct.length}`);
     ok(text.includes(FOOTER_TEXT), "pie 'ING Georges Myson Jean Baptiste' presente en el PDF", "");
-    ok(text.includes("Reaviva"), "encabezado 'Reaviva' presente en el PDF", "");
+    ok(text.includes("Reaviva tu Fe"), "encabezado 'Reaviva tu Fe' presente en el PDF", "");
     ok(text.includes("Página 1"), "número de página presente", "");
 
     // ---- 7) Reporte individual por fecha.

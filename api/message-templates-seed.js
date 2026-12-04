@@ -21,7 +21,7 @@ const TEMPLATES = [
     occasion: "Año Nuevo",
     country: null,
     month: 1, day: 1, day_rule: null,
-    subject: "¡Feliz Año Nuevo! 💛 — Reaviva",
+    subject: "¡Feliz Año Nuevo! 💛 — Reaviva tu Fe",
     body: `Un cordial saludo de parte de Reaviva tu Fe.
 
 Al comenzar este nuevo año, queremos recordarle algo importante: lo que dolió no tiene que definir lo que viene. Cada día es una oportunidad para soltar lo que pesa y abrazar la paz que merece.
@@ -31,7 +31,7 @@ Que este año le traiga calma, amor propio y la fuerza para seguir sanando. Su c
 ¡Feliz Año Nuevo!
 
 Con cariño,
-El equipo de Reaviva`,
+El equipo de Reaviva tu Fe`,
   },
   {
     occasion_key: "amor-amistad",
@@ -48,7 +48,7 @@ Gracias por ser parte de esta comunidad.
 ¡Feliz Día del Amor y la Amistad!
 
 Con cariño,
-El equipo de Reaviva`,
+El equipo de Reaviva tu Fe`,
   },
   {
     occasion_key: "dia-mujer",
@@ -65,7 +65,7 @@ Que este día le recuerde lo valiosa que es.
 ¡Feliz Día Internacional de la Mujer!
 
 Con cariño,
-El equipo de Reaviva`,
+El equipo de Reaviva tu Fe`,
   },
   {
     occasion_key: "dia-felicidad",
@@ -82,7 +82,7 @@ Su corazón sana un poco más cada día que sigue aquí.
 ¡Feliz Día de la Felicidad!
 
 Con cariño,
-El equipo de Reaviva`,
+El equipo de Reaviva tu Fe`,
   },
   {
     occasion_key: "dia-madre",
@@ -99,7 +99,7 @@ Merece amor, descanso y paz.
 ¡Feliz Día de la Madre!
 
 Con cariño,
-El equipo de Reaviva`,
+El equipo de Reaviva tu Fe`,
   },
   {
     occasion_key: "dia-padre",
@@ -116,7 +116,7 @@ Merece respeto, cariño y paz.
 ¡Feliz Día del Padre!
 
 Con cariño,
-El equipo de Reaviva`,
+El equipo de Reaviva tu Fe`,
   },
   {
     occasion_key: "dia-salud-mental",
@@ -131,7 +131,7 @@ Hoy es el Día Mundial de la Salud Mental, y queremos decirle algo que quizás n
 Estamos aquí, paso a paso, en su camino de sanación.
 
 Con cariño,
-El equipo de Reaviva`,
+El equipo de Reaviva tu Fe`,
   },
   {
     occasion_key: "navidad",
@@ -148,7 +148,7 @@ Que estas fiestas le traigan calma, cercanía y esperanza.
 ¡Feliz Navidad!
 
 Con cariño,
-El equipo de Reaviva`,
+El equipo de Reaviva tu Fe`,
   },
   {
     occasion_key: "mx-independencia",
@@ -163,7 +163,7 @@ Hoy México celebra su libertad, y queremos recordarle que usted también puede 
 ¡Feliz Día de la Independencia!
 
 Con cariño,
-El equipo de Reaviva`,
+El equipo de Reaviva tu Fe`,
   },
   {
     occasion_key: "mx-dia-muertos",
@@ -178,7 +178,7 @@ Hoy honramos a quienes ya no están, pero viven en nuestra memoria. Extrañar no
 Que este día le traiga un recuerdo bonito y la calma de saber que el amor no muere.
 
 Con cariño,
-El equipo de Reaviva`,
+El equipo de Reaviva tu Fe`,
   },
   {
     occasion_key: "mx-dia-madre",
@@ -195,7 +195,7 @@ Merece amor, descanso y paz.
 ¡Feliz Día de la Madre!
 
 Con cariño,
-El equipo de Reaviva`,
+El equipo de Reaviva tu Fe`,
   },
   {
     occasion_key: "mx-revolucion",
@@ -212,7 +212,7 @@ Cada paso que da hacia su paz es su propia revolución.
 ¡Feliz Día de la Revolución!
 
 Con cariño,
-El equipo de Reaviva`,
+El equipo de Reaviva tu Fe`,
   },
   {
     occasion_key: "co-independencia",
@@ -227,7 +227,7 @@ Hoy Colombia celebra el día en que decidió ser libre. Usted también puede dec
 ¡Feliz Día de la Independencia!
 
 Con cariño,
-El equipo de Reaviva`,
+El equipo de Reaviva tu Fe`,
   },
   {
     occasion_key: "co-amor-amistad",
@@ -244,7 +244,7 @@ Gracias por ser parte de esta comunidad.
 ¡Feliz Día del Amor y la Amistad!
 
 Con cariño,
-El equipo de Reaviva`,
+El equipo de Reaviva tu Fe`,
   },
   {
     occasion_key: "co-velitas",
@@ -261,7 +261,7 @@ Que cada luz le recuerde que siempre hay una esperanza.
 ¡Feliz Día de las Velitas!
 
 Con cariño,
-El equipo de Reaviva`,
+El equipo de Reaviva tu Fe`,
   },
   {
     occasion_key: "co-boyaca",
@@ -276,7 +276,7 @@ Hoy Colombia recuerda la Batalla de Boyacá, el día en que su libertad se sell�
 ¡Feliz 7 de agosto!
 
 Con cariño,
-El equipo de Reaviva`,
+El equipo de Reaviva tu Fe`,
   },
   {
     occasion_key: "ve-independencia",
@@ -291,7 +291,7 @@ Hoy Venezuela recuerda el 5 de julio de 1811, cuando firmó su independencia. La
 ¡Feliz Día de la Independencia!
 
 Con cariño,
-El equipo de Reaviva`,
+El equipo de Reaviva tu Fe`,
   },
   {
     occasion_key: "ve-carabobo",
@@ -306,7 +306,7 @@ Hoy Venezuela recuerda Carabobo, la batalla que selló su libertad. Usted tambi�
 ¡Feliz 24 de junio!
 
 Con cariño,
-El equipo de Reaviva`,
+El equipo de Reaviva tu Fe`,
   },
   {
     occasion_key: "ve-resistencia-indigena",
@@ -321,7 +321,7 @@ Hoy honramos nuestras raíces: la fuerza de quienes vinieron antes que nosotros.
 Que este día le recuerde lo fuerte que es su historia.
 
 Con cariño,
-El equipo de Reaviva`,
+El equipo de Reaviva tu Fe`,
   },
   {
     occasion_key: "ar-independencia",
@@ -336,7 +336,7 @@ Hoy Argentina recuerda el 9 de julio de 1816, cuando en Tucumán se declaró la 
 ¡Feliz Día de la Independencia!
 
 Con cariño,
-El equipo de Reaviva`,
+El equipo de Reaviva tu Fe`,
   },
   {
     occasion_key: "ar-dia-amigo",
@@ -353,7 +353,7 @@ Gracias por ser parte de esta comunidad, donde nadie sana solo.
 ¡Feliz Día del Amigo!
 
 Con cariño,
-El equipo de Reaviva`,
+El equipo de Reaviva tu Fe`,
   },
   {
     occasion_key: "ar-dia-madre",
@@ -370,7 +370,7 @@ Merece amor, descanso y paz.
 ¡Feliz Día de la Madre!
 
 Con cariño,
-El equipo de Reaviva`,
+El equipo de Reaviva tu Fe`,
   },
   {
     occasion_key: "ar-revolucion-mayo",
@@ -385,7 +385,7 @@ Hoy Argentina recuerda la Revolución de Mayo, cuando todo empezó a cambiar. Su
 ¡Feliz 25 de mayo!
 
 Con cariño,
-El equipo de Reaviva`,
+El equipo de Reaviva tu Fe`,
   },
 ];
 
