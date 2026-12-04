@@ -11,7 +11,7 @@
 
 const SITE_URL = (process.env.SITE_URL || "https://www.reavivaapp.com").replace(/\/$/, "");
 const RESEND_API_KEY = process.env.RESEND_API_KEY || "";
-const FROM = "Reaviva <noreply@reavivaapp.com>";
+const FROM = "Reaviva tu Fe <noreply@reavivaapp.com>";
 
 function isEmailConfigured() {
   return !!RESEND_API_KEY;
@@ -29,7 +29,7 @@ function emailShell(title, bodyHtml) {
     `<body style="margin:0;padding:0;background:#faf6f1;font-family:-apple-system,'Segoe UI',Roboto,Arial,sans-serif;">` +
     `<div style="max-width:560px;margin:0 auto;padding:32px 20px;">` +
     `<div style="text-align:center;margin-bottom:24px;">` +
-    `<div style="font-size:1.6rem;font-weight:800;color:#4a3728;">Reaviva<span style="color:#c4704f;">.</span></div>` +
+    `<div style="font-size:1.6rem;font-weight:800;color:#4a3728;">Reaviva tu Fe<span style="color:#c4704f;">.</span></div>` +
     `<div style="font-size:.8rem;color:#7a6252;">30 días para soltar el dolor y recuperar tu paz</div>` +
     `</div>` +
     `<div style="background:#ffffff;border-radius:20px;padding:32px 28px;box-shadow:0 4px 20px rgba(74,55,40,.08);">` +
@@ -37,7 +37,7 @@ function emailShell(title, bodyHtml) {
     bodyHtml +
     `</div>` +
     `<p style="text-align:center;font-size:.75rem;color:#7a6252;margin-top:20px;">` +
-    `Reaviva — tu proceso de sanación, un día a la vez 💛</p>` +
+    `Reaviva tu Fe — tu proceso de sanación, un día a la vez 💛</p>` +
     `</div></body></html>`
   );
 }
@@ -91,7 +91,7 @@ function sendVerificationEmail({ to, name, token }) {
   }
   const html = emailShell(
     `Hola ${safeName} 💛`,
-    `<p style="color:#4a3728;line-height:1.6;">Gracias por crear tu cuenta en <b>Reaviva</b>. ` +
+    `<p style="color:#4a3728;line-height:1.6;">Gracias por crear tu cuenta en <b>Reaviva tu Fe</b>. ` +
     `Estás a un clic de empezar tu programa de 30 días para soltar el dolor y recuperar tu paz.</p>` +
     `<p style="color:#4a3728;line-height:1.6;">Confirma tu correo para activar tu cuenta:</p>` +
     buttonHtml(url, "Confirmar mi cuenta") +
@@ -100,7 +100,7 @@ function sendVerificationEmail({ to, name, token }) {
     `<p style="font-size:.85rem;color:#7a6252;">Si no creaste esta cuenta, ignora este correo.</p>`
   );
   // Fire-and-forget: el registro no debe esperar al correo.
-  sendEmail({ to, subject: "Confirma tu cuenta en Reaviva 💛", html }).catch(() => {});
+  sendEmail({ to, subject: "Confirma tu cuenta en Reaviva tu Fe 💛", html }).catch(() => {});
 }
 
 /* Correo 2: bienvenida tras confirmar la cuenta. */
@@ -108,7 +108,7 @@ function sendWelcomeEmail({ to, name }) {
   const safeName = String(name || "amigo/a").replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
   const loginUrl = SITE_URL + "/";
   const html = emailShell(
-    `¡Tu cuenta Reaviva está activa! 🎉`,
+    `¡Tu cuenta Reaviva tu Fe está activa! 🎉`,
     `<p style="color:#4a3728;line-height:1.6;">Hola ${safeName},</p>` +
     `<p style="color:#4a3728;line-height:1.6;">Tu correo quedó confirmado y tu cuenta ya está <b>activa</b>. ` +
     `Ya puedes entrar con tu correo y tu contraseña cuando quieras.</p>` +
@@ -122,7 +122,7 @@ function sendWelcomeEmail({ to, name }) {
     `<p style="font-size:.85rem;color:#7a6252;">Nos alegra que estés aquí. Un día a la vez 💛</p>`
   );
   // Fire-and-forget.
-  sendEmail({ to, subject: "¡Tu cuenta Reaviva está activa! 🎉", html }).catch(() => {});
+  sendEmail({ to, subject: "¡Tu cuenta Reaviva tu Fe está activa! 🎉", html }).catch(() => {});
 }
 
 /* Correo: el administrador asignó/cambió/quitó el plan manualmente.
@@ -147,18 +147,18 @@ function sendPlanChangedEmail({ to, name, plan, bonus }) {
     html = emailShell(
       subject,
       `<p style="color:#4a3728;line-height:1.6;">Hola ${safeName},</p>` +
-      `<p style="color:#4a3728;line-height:1.6;">¡Buenas noticias! Tu cuenta ahora tiene el <b>plan ${esAnual ? "Anual" : "Mensual"}</b> de Reaviva activo, con todos sus beneficios:</p>` +
+      `<p style="color:#4a3728;line-height:1.6;">¡Buenas noticias! Tu cuenta ahora tiene el <b>plan ${esAnual ? "Anual" : "Mensual"}</b> de Reaviva tu Fe activo, con todos sus beneficios:</p>` +
       `<ul style="color:#4a3728;line-height:1.8;">${beneficios}</ul>` +
       (bonus ? `<p style="color:#4a3728;line-height:1.6;">🎁 Además te regalamos <b>${bonus} RV</b>, que ya están en tu cuenta.</p>` : "") +
       buttonHtml(loginUrl, "Entrar a mi cuenta") +
       `<p style="font-size:.85rem;color:#7a6252;">Aprovéchalo al máximo. Un día a la vez 💛</p>`
     );
   } else {
-    subject = "Tu plan de Reaviva fue actualizado";
+    subject = "Tu plan de Reaviva tu Fe fue actualizado";
     html = emailShell(
       `Tu plan fue actualizado`,
       `<p style="color:#4a3728;line-height:1.6;">Hola ${safeName},</p>` +
-      `<p style="color:#4a3728;line-height:1.6;">Te informamos que tu plan de pago en <b>Reaviva</b> fue retirado y tu cuenta volvió al <b>plan gratuito</b>. Tu saldo de RV se conserva.</p>` +
+      `<p style="color:#4a3728;line-height:1.6;">Te informamos que tu plan de pago en <b>Reaviva tu Fe</b> fue retirado y tu cuenta volvió al <b>plan gratuito</b>. Tu saldo de RV se conserva.</p>` +
       `<p style="color:#4a3728;line-height:1.6;">Cuando quieras, puedes volver a activar un plan desde la app.</p>` +
       buttonHtml(loginUrl, "Entrar a mi cuenta") +
       `<p style="font-size:.85rem;color:#7a6252;">Gracias por estar aquí 💛</p>`
@@ -179,11 +179,11 @@ function sendPaymentFailedEmail({ to, name, graceUntil }) {
     if (!isNaN(d)) fecha = d.toLocaleDateString("es-ES", { day: "numeric", month: "long", year: "numeric", timeZone: "America/La_Paz" }) +
       " a las " + d.toLocaleTimeString("es-ES", { hour: "2-digit", minute: "2-digit", timeZone: "America/La_Paz" });
   }
-  const subject = "⚠️ Tu pago de renovación de Reaviva no pudo procesarse";
+  const subject = "⚠️ Tu pago de renovación de Reaviva tu Fe no pudo procesarse";
   const html = emailShell(
     subject,
     `<p style="color:#4a3728;line-height:1.6;">Hola ${safeName},</p>` +
-    `<p style="color:#4a3728;line-height:1.6;">Intentamos renovar tu plan de <b>Reaviva</b>, pero <b>el pago no pudo procesarse</b> (suele pasar por fondos insuficientes o una tarjeta vencida).</p>` +
+    `<p style="color:#4a3728;line-height:1.6;">Intentamos renovar tu plan de <b>Reaviva tu Fe</b>, pero <b>el pago no pudo procesarse</b> (suele pasar por fondos insuficientes o una tarjeta vencida).</p>` +
     `<p style="color:#4a3728;line-height:1.6;">No te preocupes: tienes <b>48 horas de gracia con acceso total</b>${fecha ? `, hasta el <b>${fecha}</b>` : ""}, para actualizar tu método de pago en PayPal o renovar tu plan desde la app.</p>` +
     `<p style="color:#4a3728;line-height:1.6;">Si el pago no se completa en ese plazo, tu acceso se pausará hasta que renueves. <b>Tu progreso y tu saldo de RV se conservan</b>, no pierdes nada.</p>` +
     buttonHtml(SITE_URL + "/", "Renovar mi plan") +
@@ -200,8 +200,8 @@ function sendCelebrationEmail({ to, nombre, asunto, titulo, parrafos }) {
     `<p style="font-size:1rem;line-height:1.65;color:#4a3728;margin:0 0 14px">${safe(p)}</p>`).join("");
   const html = emailShell(
     safe(titulo),
-    body + buttonHtml(SITE_URL + "/", "Abrir Reaviva 💛") +
-    `<p style="font-size:.82rem;color:#7a6252;margin-top:18px">Con cariño, el equipo de Reaviva. Un paso a la vez. 💛</p>`);
+    body + buttonHtml(SITE_URL + "/", "Abrir Reaviva tu Fe 💛") +
+    `<p style="font-size:.82rem;color:#7a6252;margin-top:18px">Con cariño, el equipo de Reaviva tu Fe. Un paso a la vez. 💛</p>`);
   sendEmail({ to, subject: asunto, html });
 }
 
@@ -217,10 +217,10 @@ async function sendDailyProgressEmail({ to, name, programDay, phase, part, taskT
   /* Si hay día pendiente (regla de secuencia 26 oct 2026), el correo
    * habla de ese día pendiente, no del día de calendario. */
   const diaLine = pending
-    ? `Tienes pendiente el día <b>${programDay}</b> en Reaviva.`
+    ? `Tienes pendiente el día <b>${programDay}</b> en Reaviva tu Fe.`
     : (phase === 2
-      ? `Hoy es tu día <b>${programDay}</b> en Reaviva (${safePart}).`
-      : `Hoy es tu día <b>${programDay} de 30</b> en Reaviva.`);
+      ? `Hoy es tu día <b>${programDay}</b> en Reaviva tu Fe (${safePart}).`
+      : `Hoy es tu día <b>${programDay} de 30</b> en Reaviva tu Fe.`);
   const html = emailShell(
     pending ? `Tienes pendiente el día ${programDay} 💛` : `Tu día ${programDay} te espera 💛`,
     `<p style="color:#4a3728;line-height:1.6;">Hola ${safeName},</p>` +
@@ -231,7 +231,7 @@ async function sendDailyProgressEmail({ to, name, programDay, phase, part, taskT
     buttonHtml(SITE_URL + "/", `Continuar mi día ${programDay}`) +
     `<p style="font-size:.85rem;color:#7a6252;">Un día a la vez 💛</p>`
   );
-  return sendEmail({ to, subject: pending ? `Tienes pendiente el día ${programDay} en Reaviva 💛` : `Tu día ${programDay} en Reaviva 💛`, html });
+  return sendEmail({ to, subject: pending ? `Tienes pendiente el día ${programDay} en Reaviva tu Fe 💛` : `Tu día ${programDay} en Reaviva tu Fe 💛`, html });
 }
 
 module.exports = {
@@ -263,7 +263,7 @@ function sendLoginAlertEmail({ to, name, ip, country, city, device }) {
   const html = emailShell(
     `🔐 Nuevo inicio de sesión en tu cuenta`,
     `<p style="color:#4a3728;line-height:1.6;">Hola ${safeName},</p>` +
-    `<p style="color:#4a3728;line-height:1.6;">Detectamos un inicio de sesión en tu cuenta de <b>Reaviva</b> desde un lugar o dispositivo diferente al habitual:</p>` +
+    `<p style="color:#4a3728;line-height:1.6;">Detectamos un inicio de sesión en tu cuenta de <b>Reaviva tu Fe</b> desde un lugar o dispositivo diferente al habitual:</p>` +
     `<div style="background:#faf6f1;border-radius:12px;padding:16px 20px;margin:16px 0;line-height:2;">` +
     `<div>📅 <b>Fecha:</b> ${fecha}</div>` +
     `<div>📍 <b>Ubicación:</b> ${safeLoc.replace(/[<>&"]/g, "")}</div>` +
@@ -273,5 +273,5 @@ function sendLoginAlertEmail({ to, name, ip, country, city, device }) {
     `<p style="color:#4a3728;line-height:1.6;"><b>¿Fuiste tú?</b> Si reconoces este acceso, no necesitas hacer nada.</p>` +
     `<p style="color:#a33;line-height:1.6;"><b>¿No fuiste tú?</b> Cambia tu contraseña inmediatamente desde tu perfil y avísanos.</p>`
   );
-  sendEmail({ to, subject: "🔐 Nuevo inicio de sesión en tu cuenta Reaviva", html }).catch(() => {});
+  sendEmail({ to, subject: "🔐 Nuevo inicio de sesión en tu cuenta Reaviva tu Fe", html }).catch(() => {});
 }

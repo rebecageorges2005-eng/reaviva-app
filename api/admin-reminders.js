@@ -118,7 +118,7 @@ async function sendAdminReminders() {
     const already = await db.get("SELECT value FROM settings WHERE key = ?", key);
     if (already) { skipped.push(item); continue; }
     const when = item.daysUntil === 0 ? "hoy" : (item.daysUntil === 1 ? "mañana" : `en ${item.daysUntil} días`);
-    const subject = `📬 Recordatorio Reaviva: ${item.template.occasion} (${item.date})`;
+    const subject = `📬 Recordatorio Reaviva tu Fe: ${item.template.occasion} (${item.date})`;
     const html =
       `<div style="font-family:sans-serif;max-width:520px;margin:0 auto;">` +
       `<h2 style="color:#4a3728;">${item.template.occasion} — ${item.date}</h2>` +
@@ -129,7 +129,7 @@ async function sendAdminReminders() {
       `puedes validarlo tal cual, cambiarlo un poco, o escribir un mensaje propio.</p>` +
       `<p style="color:#4a3728;line-height:1.6;"><b>Asunto:</b> ${item.template.subject}</p>` +
       `<p style="color:#7a6252;line-height:1.6;">Entra a tu panel → sección "Correo masivo" para enviarlo.</p>` +
-      `<p style="color:#7a6252;">Reaviva — un día a la vez 💛</p></div>`;
+      `<p style="color:#7a6252;">Reaviva tu Fe — un día a la vez 💛</p></div>`;
     const r = await sendEmail({ to: ADMIN_NOTIFY_EMAIL, subject, html });
     if (r.sent) {
       await db.run("INSERT OR REPLACE INTO settings (key, value) VALUES (?, '1')", key);

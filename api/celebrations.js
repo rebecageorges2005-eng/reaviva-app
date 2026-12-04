@@ -86,7 +86,7 @@ const CUMPLEANOS = [
     "Que nunca te falten motivos para sonreír ni personas que celebren contigo. Hoy celebramos nosotros también: celebrarte a ti. 🎂"] },
   { a: "🌟 {nombre}, tu mejor etapa empieza", c: [
     "Dicen que la vida recompensa a quienes no se rinden. Tú no te rendiste: este año puede ser el comienzo de tu mejor etapa.",
-    "Recíbelo con esperanza y con los brazos abiertos. Feliz cumpleaños, de parte de todo Reaviva. 💛"] },
+    "Recíbelo con esperanza y con los brazos abiertos. Feliz cumpleaños, de parte de todo Reaviva tu Fe. 💛"] },
   { a: "🎂 Un brindis por ti, {nombre}", c: [
     "Hoy brindamos por tus sueños que siguen vivos, por tu corazón que sigue creyendo y por tu sonrisa que vuelve, poco a poco, pero vuelve.",
     "Que este año te acerque a todo eso que mereces. Feliz cumpleaños. 🥂💛"] },
@@ -110,7 +110,7 @@ const CUMPLEANOS = [
 /* ---------------- 30 mensajes SEMESTRALES ---------------- */
 const SEMESTRE = [
   { a: "🌱 {meses} meses eligiéndote, {nombre}", c: [
-    "Hoy cumples {meses} meses en Reaviva, y eso significa algo grande: llevas {meses} meses eligiéndote, cuidándote y apostando por tu paz.",
+    "Hoy cumples {meses} meses en Reaviva tu Fe, y eso significa algo grande: llevas {meses} meses eligiéndote, cuidándote y apostando por tu paz.",
     "Quizá el cambio no se nota en un día, pero se acumula en silencio. Gracias por quedarte en tu proceso. 💛"] },
   { a: "💛 Medio camino de mucho, {nombre}", c: [
     "Ya son {meses} meses caminando este camino de sanación. Cada paso, incluso los lentos, te ha ido acercando a una versión más tranquila de ti.",
@@ -122,7 +122,7 @@ const SEMESTRE = [
     "Hace {meses} meses decidiste empezar a cuidarte en serio. Esa decisión sigue dando frutos en tu vida, uno pequeño cada día.",
     "Gracias por confiar en este espacio. Tu proceso importa, y nosotros lo celebramos contigo. 🌿"] },
   { a: "🌙 Tu proceso florece, {nombre}", c: [
-    "Cumplir {meses} meses en Reaviva es como ver una planta que crece sin hacer ruido: un día te das cuenta de que estás más firme, más en paz.",
+    "Cumplir {meses} meses en Reaviva tu Fe es como ver una planta que crece sin hacer ruido: un día te das cuenta de que estás más firme, más en paz.",
     "Sigue regando tu corazón con paciencia. Lo que estás construyendo vale cada día invertido. 💛"] },
   { a: "🎉 {meses} meses juntos, {nombre}", c: [
     "Hoy celebramos tus {meses} meses formando parte de esta comunidad que sana a su ritmo, sin compararse y sin rendirse.",
@@ -167,7 +167,7 @@ const SEMESTRE = [
     "Casi sin darte cuenta, ya sumas {meses} meses cuidando tu corazón. Los grandes cambios suelen llegar así: callados y constantes.",
     "Hoy date crédito por eso. Y sigue: tu historia de sanación se sigue escribiendo. 🌱"] },
   { a: "💛 Esta comunidad es mejor contigo, {nombre}", c: [
-    "Hace {meses} meses llegaste a Reaviva, y desde entonces este rincón es un poco más humano gracias a personas como tú.",
+    "Hace {meses} meses llegaste a Reaviva tu Fe, y desde entonces este rincón es un poco más humano gracias a personas como tú.",
     "Gracias por tu presencia y por tu proceso. Que vengan muchos meses más de paz compartida. 🌻"] },
   { a: "🌱 Semilla que no deja de crecer, {nombre}", c: [
     "Una semilla no se pregunta si va lenta: simplemente crece. Tú llevas {meses} meses creciendo a tu manera, y eso basta.",
@@ -179,7 +179,7 @@ const SEMESTRE = [
     "Llevas {meses} meses trabajando para que tus noches sean más tranquilas y tus días más tuyos. Ese trabajo no se pierde: se acumula a tu favor.",
     "Gracias por seguir. Lo mejor de tu proceso todavía está por mostrarse. 💛"] },
   { a: "🎉 {meses} meses, una misma promesa, {nombre}", c: [
-    "La promesa que te hiciste hace {meses} meses sigue viva cada vez que abres Reaviva y eliges cuidarte un día más.",
+    "La promesa que te hiciste hace {meses} meses sigue viva cada vez que abres Reaviva tu Fe y eliges cuidarte un día más.",
     "Honramos esa promesa contigo hoy. Que nunca te falte fuerza para renovarla. 🌱"] },
   { a: "💛 {nombre}, gracias por confiar", c: [
     "Confiar tu proceso durante {meses} meses no es poca cosa. Gracias por dejarnos acompañarte con palabras, días y pequeñas luces.",
@@ -195,7 +195,7 @@ const SEMESTRE = [
     "La obra avanza, {nombre}. Y se ve hermosa desde aquí. 💛"] },
   { a: "💫 Lo que viene, {nombre}", c: [
     "Si en {meses} meses lograste llegar hasta aquí, imagina lo que pueden traer los próximos meses con la misma constancia tuya.",
-    "Te acompañamos a descubrirlo. Gracias por ser parte de Reaviva, hoy y siempre. 🌿"] },
+    "Te acompañamos a descubrirlo. Gracias por ser parte de Reaviva tu Fe, hoy y siempre. 🌿"] },
   { a: "💛 {nombre}, este mensaje es un abrazo", c: [
     "Al cumplir {meses} meses en esta plataforma, queremos enviarte más que un correo: un abrazo en palabras, de esos que llegan justo a tiempo.",
     "Recíbelo y sigue adelante. Tu paz está en construcción, y va muy bien. 🌱"] },

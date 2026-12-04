@@ -372,6 +372,7 @@ router.get("/users", requireAdmin, ah(async (req, res) => {
               u.ip, u.country, u.country_code, u.email_verified, u.verification_token,
               u.chat_strikes, u.chat_strikes_date, u.chat_muted, u.chat_mutes, u.credits,
               u.gender, u.birthdate, u.plan_type, u.plan_expires_at,
+              u.deleted_at, u.deleted_email,
               s.plan, s.status AS sub_status, s.next_billing_date
        FROM users u
        LEFT JOIN paypal_subscriptions s ON s.email = u.email
@@ -395,6 +396,9 @@ router.get("/users", requireAdmin, ah(async (req, res) => {
       esAdmin: u.is_admin === 1,
       registrado: fmtDateTime(u.created_at),
       registradoRaw: u.created_at,
+      cuentaEliminada: !!u.deleted_at,
+      eliminadoEl: u.deleted_at ? fmtDateTime(u.deleted_at) : null,
+      emailOriginal: u.deleted_email || null,
       ultimaConexion: fmtDateTime(u.last_seen),
       enLinea: !!u.last_seen && new Date(u.last_seen.replace(" ", "T") + "Z").getTime() > Date.now() - 5 * 60000,
       ip: u.ip || null,
@@ -452,6 +456,7 @@ router.get("/users/:id", requireAdmin, ah(async (req, res) => {
               u.locked_until, u.disabled_until, u.failed_logins,
               u.credits, u.img_block_remaining,
               u.banned, u.ban_reason, u.plan_type, u.plan_expires_at,
+              u.deleted_at, u.deleted_email,
               s.plan, s.status AS sub_status, s.next_billing_date, s.subscription_id
        FROM users u
        LEFT JOIN paypal_subscriptions s ON s.email = u.email
@@ -520,6 +525,9 @@ router.get("/users/:id", requireAdmin, ah(async (req, res) => {
     subscriptionId: u.subscription_id || null,
     esAdmin: u.is_admin === 1,
     registrado: fmtDateTime(u.created_at),
+    cuentaEliminada: !!u.deleted_at,
+    eliminadoEl: u.deleted_at ? fmtDateTime(u.deleted_at) : null,
+    emailOriginal: u.deleted_email || null,
     ultimaConexion: fmtDateTime(u.last_seen),
     enLinea: !!u.last_seen && new Date(u.last_seen.replace(" ", "T") + "Z").getTime() > Date.now() - 5 * 60000,
     lockedUntil: u.locked_until ? fmtDateTime(u.locked_until) : null,

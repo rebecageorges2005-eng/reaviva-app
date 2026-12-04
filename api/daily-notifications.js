@@ -193,10 +193,10 @@ function buildNotification(user, doneDays, todayKey, titles) {
   const lines = [
     `Hola ${name},`,
     pending
-      ? `Tienes pendiente el día ${programDay}${programDay <= 30 ? " de 30" : ""} en Reaviva.`
+      ? `Tienes pendiente el día ${programDay}${programDay <= 30 ? " de 30" : ""} en Reaviva tu Fe.`
       : (programDay <= 30
-        ? `Hoy es tu día ${programDay} de 30 en Reaviva.`
-        : `Hoy es tu día ${programDay} en Reaviva (${task.part}).`),
+        ? `Hoy es tu día ${programDay} de 30 en Reaviva tu Fe.`
+        : `Hoy es tu día ${programDay} en Reaviva tu Fe (${task.part}).`),
     `Llevas ${completed} día${completed === 1 ? "" : "s"} completado${completed === 1 ? "" : "s"}` +
       (streak > 0 ? ` y una racha de ${streak} día${streak === 1 ? "" : "s"} 🔥.` : "."),
   ];

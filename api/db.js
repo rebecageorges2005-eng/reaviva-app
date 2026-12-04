@@ -1200,6 +1200,46 @@ async function migrate() {
   } catch (e) {
     console.error("[db] migración reportes/correo masivo:", e.message);
   }
+
+  /* Migración: bloqueo de usuario + eliminación de cuenta (4 dic 2026,
+   * bloqueadores de revisión de App Store: guideline 1.2 y 5.1.1(v)).
+   * - user_blocks: bloqueo por usuario (no es el sistema de flags: no
+   *   deshabilita el chat de nadie, solo filtra lecturas del que bloquea).
+   * - users.deleted_at / deleted_email: SOFT-DELETE de cuenta (decisión
+   *   de Georges: GUARDAR TODO para el reporte policial — nada se borra
+   *   físicamente; el email original se guarda en deleted_email y el
+   *   email pasa a deleted_<id>@deleted.reaviva para liberar el UNIQUE
+   *   y que no se pueda volver a entrar con ese correo).
+   * - users.token_version: se incrementa al eliminar la cuenta; los JWT
+   *   viejos (sin versión o con versión anterior) quedan revocados. */
+  try {
+    await db.exec(`
+      CREATE TABLE IF NOT EXISTS user_blocks (
+        blocker_id INTEGER NOT NULL,
+        blocked_id INTEGER NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE (blocker_id, blocked_id),
+        FOREIGN KEY (blocker_id) REFERENCES users(id) ON DELETE CASCADE,
+        FOREIGN KEY (blocked_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS idx_user_blocks_blocker ON user_blocks(blocker_id);
+      CREATE INDEX IF NOT EXISTS idx_user_blocks_blocked ON user_blocks(blocked_id);
+    `);
+    const colsB = await tableCols("users");
+    for (const [col, def] of [
+      ["deleted_at", "TEXT"],
+      ["deleted_email", "TEXT"],
+      ["token_version", "INTEGER NOT NULL DEFAULT 0"],
+    ]) {
+      if (!colsB.includes(col)) {
+        await db.exec(`ALTER TABLE users ADD COLUMN ${col} ${def}`);
+        console.log(`[db] migración: columna users.${col} agregada`);
+      }
+    }
+    console.log("[db] migración: tabla user_blocks lista");
+  } catch (e) {
+    console.error("[db] migración user_blocks / eliminación de cuenta:", e.message);
+  }
 }
 
 /* ready: se resuelve cuando las migraciones terminan. server.js la espera

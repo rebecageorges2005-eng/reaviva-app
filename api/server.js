@@ -27,6 +27,7 @@ const { router: reactionsRouter } = require("./routes/reactions");
 const { router: albumsRouter } = require("./routes/albums");
 const { router: linksRouter } = require("./routes/links");
 const { router: flagsRouter } = require("./routes/flags");
+const { router: blocksRouter } = require("./routes/blocks");
 const { router: programRouter } = require("./routes/program");
 const { router: mentionsRouter } = require("./routes/mentions");
 const { router: triviaRouter } = require("./routes/trivia");
@@ -145,6 +146,7 @@ app.use("/api/albums", albumsRouter); // /api/albums/* (álbumes de fotos del pe
 app.use("/api/program", programRouter); // /api/program/* (audios y tests editables por el admin)
 app.use("/api/links", linksRouter); // /api/links/* (Link Pub del admin en perfiles)
 app.use("/api/flags", flagsRouter); // /api/flags/* (banderas de advertencia)
+app.use("/api/blocks", blocksRouter); // /api/blocks/* (bloqueo de usuario, guideline 1.2)
 app.use("/api/mentions", mentionsRouter); // /api/mentions/* (menciones en video con RV)
 app.use("/api/trivia", triviaRouter); // /api/trivia/* (Trivia de Sanación)
 
@@ -270,7 +272,7 @@ async function checkExpiringPlans() {
           : d.toLocaleDateString("es-ES", { day: "numeric", month: "long" });
       })();
       const titulo = "Tu plan vence pronto ⏰";
-      const cuerpo = `Tu membresía Reaviva vence el ${fecha}. Renuévala para no perder tu progreso ni tu racha. ¡Tu sanación vale la pena! 💛`;
+      const cuerpo = `Tu membresía Reaviva tu Fe vence el ${fecha}. Renuévala para no perder tu progreso ni tu racha. ¡Tu sanación vale la pena! 💛`;
       if (user) {
         await db.run(
           "INSERT INTO admin_messages (user_id, email, title, body) VALUES (?, ?, ?, ?)"
