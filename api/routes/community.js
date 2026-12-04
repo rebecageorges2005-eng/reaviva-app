@@ -76,16 +76,22 @@ async function onlineCount() {
   } catch (e) { return 0; }
 }
 /* Lista de usuarios en línea para el botón del chat: solo INICIALES + país
- * (con plan) o "Guest" (sin plan) + foto/avatar. NUNCA nombres reales. */
-async function onlineUsers() {
+ * (con plan) o "Guest" (sin plan) + foto/avatar. NUNCA nombres reales.
+ * readerId (opcional): si viene, se excluyen los usuarios que el lector
+ * bloqueó (bloqueo 1.2: el bloqueado deja de aparecer en Comunidad). */
+async function onlineUsers(readerId) {
   try {
     pruneOnline();
     const corte = Math.floor(Date.now() / 1000) - ONLINE_WINDOW;
+    const blockedFilter = readerId
+      ? " AND NOT EXISTS (SELECT 1 FROM user_blocks b WHERE b.blocker_id = ? AND b.blocked_id = u.id)"
+      : "";
+    const args = readerId ? [corte, readerId] : [corte];
     const rows = await db.all(
       `SELECT u.id, u.name, u.photo, u.subscribed, u.is_admin, u.country_code, u.chat_alias
        FROM online_users o JOIN users u ON u.id = o.user_id
-       WHERE o.last_seen > ? ORDER BY o.last_seen DESC LIMIT 100`
-    , corte);
+       WHERE o.last_seen > ?${blockedFilter} ORDER BY o.last_seen DESC LIMIT 100`
+    , ...args);
     return rows.map((u) => {
       const paid = u.subscribed === 1 || u.is_admin === 1;
       const pais = String(u.country_code || "").toUpperCase();
@@ -225,9 +231,10 @@ router.get("/", requireAuth, ah(async (req, res) => {
          AND c.deleted_at IS NULL
          AND (c.msg_type = 'photo' OR c.expires_at IS NULL OR c.expires_at > datetime('now'))
          AND NOT EXISTS (SELECT 1 FROM hidden_messages h WHERE h.user_id = ? AND h.message_id = c.id)
+         AND NOT EXISTS (SELECT 1 FROM user_blocks b WHERE b.blocker_id = ? AND b.blocked_id = c.user_id)
        ORDER BY c.created_at DESC
        LIMIT 60`
-    , req.user.id);
+    , req.user.id, req.user.id);
   // Reacciones 👍👎: conteos por mensaje + mi reacción, en una sola consulta.
   const ids = rows.map((c) => c.id);
   const reacMap = {};
@@ -539,7 +546,7 @@ router.post("/", requireAuth, ah(async (req, res) => {
  * Solo para mostrar en el botón "🟢 N en línea" del chat. Sin nombres reales. */
 router.get("/online", requireAuth, ah(async (req, res) => {
   markOnline(req.user.id);
-  const usuarios = await onlineUsers();
+  const usuarios = await onlineUsers(req.user.id);
   res.json({ count: usuarios.length, usuarios });
 }));
 

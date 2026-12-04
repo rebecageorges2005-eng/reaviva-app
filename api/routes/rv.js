@@ -129,12 +129,12 @@ router.post("/create-order", requireAuth, paidOnly, ah(async (req, res) => {
         purchase_units: [
           {
             amount: { currency_code: "USD", value: pack.amount },
-            description: `Reaviva: recarga de ${pack.rv} RV`,
+            description: `Reaviva tu Fe: recarga de ${pack.rv} RV`,
             custom_id: `${req.user.id}:${pack.rv}`,
           },
         ],
         application_context: {
-          brand_name: "Reaviva",
+          brand_name: "Reaviva tu Fe",
           user_action: "PAY_NOW",
           // BILLING: abre directo en "pagar con tarjeta" (invitado, sin cuenta
           // de PayPal) cuando el pago invitado está habilitado en la cuenta.

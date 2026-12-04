@@ -120,7 +120,7 @@ router.post("/paypal/create-subscription", ah(async (req, res) => {
         plan_id: planId,
         custom_id: email, // lets the webhook match the buyer
         application_context: {
-          brand_name: "Reaviva",
+          brand_name: "Reaviva tu Fe",
           locale: "es-ES",
           user_action: "SUBSCRIBE_NOW",
           return_url: `${base}/?paypal=ok#app`,

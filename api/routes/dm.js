@@ -33,6 +33,25 @@ const { ah } = db;
 const { requireAuth } = require("./auth");
 const { getPlanType, displayProfile, billingAccess } = require("../plan");
 const { checkMessage, detectSpam } = require("../spam");
+const { isBlockedBetween, blockDirection } = require("./blocks");
+
+/* Bloqueo de usuario (guideline 1.2): si hay bloqueo en cualquier
+ * sentido entre remitente y destinatario, no se puede enviar nada
+ * (texto, voz, foto ni archivo) ni iniciar videollamada. El mensaje
+ * distingue quién bloqueó a quién para que el usuario entienda qué hacer. */
+function blockedSendError(direction) {
+  if (direction === "yo-lo-bloquee")
+    return "Bloqueaste a este usuario. Desbloquéalo para enviarle mensajes.";
+  return "Este usuario te bloqueó y no puedes enviarle mensajes.";
+}
+async function assertNotBlocked(me, other, res) {
+  const dir = await blockDirection(me, other);
+  if (dir) {
+    res.status(403).json({ error: "BLOQUEADO", message: blockedSendError(dir) });
+    return false;
+  }
+  return true;
+}
 
 const router = express.Router();
 const DM_MAX_CHARS = 1000;
@@ -163,6 +182,8 @@ function fechaCorta(iso) {
   }
   const dest = await db.get("SELECT id FROM users WHERE id = ?", toId);
   if (!dest) return res.status(404).json({ error: "Usuario no encontrado" });
+  // Bloqueo (1.2): antes del límite diario, para no consumir cupo.
+  if (!(await assertNotBlocked(req.user.id, toId, res))) return;
   // Sin plan: NO puede empezar un chat (eso es solo de plan) y dentro
   // de un chat ya empezado solo puede enviar EMOJIS, nada de texto.
   if (!isMonthly && !isAnnual && req.user.is_admin !== 1) {
@@ -237,6 +258,7 @@ router.post("/voice", requireAuth, ah(async (req, res) => {
   }
   const dest = await db.get("SELECT id FROM users WHERE id = ?", toId);
   if (!dest) return res.status(404).json({ error: "Usuario no encontrado" });
+  if (!(await assertNotBlocked(req.user.id, toId, res))) return;
   /* Mismo límite diario de conversaciones únicas que los mensajes de texto. */
   const limite = dmConvLimit(req.user);
   const chk = await checkDmDailyLimit(req.user.id, toId, limite, plan === "monthly", req.user.is_admin === 1);
@@ -284,6 +306,7 @@ router.post("/photo", requireAuth, ah(async (req, res) => {
   }
   const dest = await db.get("SELECT id FROM users WHERE id = ?", toId);
   if (!dest) return res.status(404).json({ error: "Usuario no encontrado" });
+  if (!(await assertNotBlocked(req.user.id, toId, res))) return;
   const limite = dmConvLimit(req.user);
   const chk = await checkDmDailyLimit(req.user.id, toId, limite, plan === "monthly", req.user.is_admin === 1);
   if (!chk.ok) {
@@ -351,6 +374,7 @@ router.post("/file", requireAuth, ah(async (req, res) => {
   }
   const dest = await db.get("SELECT id FROM users WHERE id = ?", toId);
   if (!dest) return res.status(404).json({ error: "Usuario no encontrado" });
+  if (!(await assertNotBlocked(req.user.id, toId, res))) return;
   const limite = dmConvLimit(req.user);
   const chk = await checkDmDailyLimit(req.user.id, toId, limite, plan === "monthly", req.user.is_admin === 1);
   if (!chk.ok) {
@@ -380,6 +404,7 @@ router.post("/:uid/video-call", requireAuth, ah(async (req, res) => {
   }
   const dest = await db.get("SELECT id FROM users WHERE id = ?", other);
   if (!dest) return res.status(404).json({ error: "Usuario no encontrado" });
+  if (!(await assertNotBlocked(req.user.id, other, res))) return;
   /* Sala aleatoria e imposible de adivinar (sin datos del usuario). */
   const crypto = require("crypto");
   const roomId = "reaviva-" + crypto.randomBytes(8).toString("hex");
@@ -435,8 +460,13 @@ router.get("/conversations", requireAuth, ah(async (req, res) => {
          AND m.deleted_at IS NULL
          AND (m.expires_at IS NULL OR m.expires_at > datetime('now'))
          AND m.id NOT IN (SELECT message_id FROM dm_hidden WHERE user_id = ?)
+         AND NOT EXISTS (
+           SELECT 1 FROM user_blocks b
+           WHERE (b.blocker_id = ? AND b.blocked_id = CASE WHEN m.from_user_id = ? THEN m.to_user_id ELSE m.from_user_id END)
+              OR (b.blocked_id = ? AND b.blocker_id = CASE WHEN m.from_user_id = ? THEN m.to_user_id ELSE m.from_user_id END)
+         )
        ORDER BY m.created_at DESC`
-    , me, me, me, me);
+    , me, me, me, me, me, me, me, me);
   const map = new Map();
   for (const r of rows) {
     const otherId = r.from_user_id === me ? r.to_user_id : r.from_user_id;
@@ -467,7 +497,13 @@ router.get("/conversations", requireAuth, ah(async (req, res) => {
  * Todos los usuarios autenticados pueden ver su contador (los de plan
  * mensual/gratuito lo usan como aviso para actualizar a anual). */
 router.get("/unread-count", requireAuth, ah(async (req, res) => {
-  const r = await db.get("SELECT COUNT(*) AS n FROM private_messages WHERE to_user_id = ? AND read_at IS NULL AND deleted_at IS NULL AND (expires_at IS NULL OR expires_at > datetime('now'))", req.user.id);
+  const r = await db.get(
+    `SELECT COUNT(*) AS n FROM private_messages
+     WHERE to_user_id = ? AND read_at IS NULL AND deleted_at IS NULL
+       AND (expires_at IS NULL OR expires_at > datetime('now'))
+       AND NOT EXISTS (SELECT 1 FROM user_blocks b WHERE b.blocker_id = ? AND b.blocked_id = private_messages.from_user_id)
+       AND NOT EXISTS (SELECT 1 FROM user_blocks b WHERE b.blocker_id = private_messages.from_user_id AND b.blocked_id = ?)`
+  , req.user.id, req.user.id, req.user.id);
   res.json({ count: (r && r.n) || 0 });
 }));
 
@@ -477,6 +513,9 @@ router.get("/:uid", requireAuth, ah(async (req, res) => {
   const me = req.user.id;
   const other = Number(req.params.uid);
   if (!other || other === me) return res.status(400).json({ error: "Conversación inválida" });
+  // Bloqueo (1.2): con bloqueo en cualquier sentido no se ve el hilo.
+  if (await isBlockedBetween(me, other))
+    return res.status(403).json({ error: "No puedes ver esta conversación porque hay un bloqueo entre ustedes." });
   const msgs = await db.all(
       `SELECT id, from_user_id, text, msg_type, audio_data, file_data, file_name, file_size, created_at, expires_at
        FROM private_messages

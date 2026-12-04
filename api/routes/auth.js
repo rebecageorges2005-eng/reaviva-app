@@ -42,7 +42,7 @@ function JWT_SECRET() { return process.env.JWT_SECRET || "dev-secret-change-me";
 const TOKEN_TTL = "30d";
 
 function signToken(user, extra) {
-  const payload = { uid: user.id, email: user.email, admin: user.is_admin === 1 };
+  const payload = { uid: user.id, email: user.email, admin: user.is_admin === 1, token_version: user.token_version || 0 };
   // Modo "solo cambiar contraseña": el token solo sirve para eso.
   if (extra && extra.mustChangePassword) payload.must_change_password = true;
   return jwt.sign(payload, JWT_SECRET(), { expiresIn: TOKEN_TTL });
@@ -90,8 +90,10 @@ const STRONG_PW_MSG = "La contraseña debe tener mínimo 8 caracteres, 1 mayúsc
 async function verifyToken(token) {
   try {
     const payload = jwt.verify(token, JWT_SECRET());
-    const row = await db.get("SELECT id, subscribed, is_admin, banned FROM users WHERE id = ?", payload.uid);
+    const row = await db.get("SELECT id, subscribed, is_admin, banned, deleted_at, token_version FROM users WHERE id = ?", payload.uid);
     if (!row || row.banned === 1) return null; // baneado: token invalidado
+    if (row.deleted_at) return null; // cuenta eliminada: token invalidado
+    if ((payload.token_version ?? 0) !== (row.token_version || 0)) return null; // sesión revocada
     return row;
   } catch (e) {
     return null;
@@ -215,6 +217,12 @@ async function requireAuth(req, res, next) {
     if (!row) return res.status(401).json({ error: "Usuario no encontrado" });
     if (row.banned === 1)
       return res.status(401).json({ error: "Cuenta suspendida permanentemente." });
+    // Cuenta eliminada (soft-delete 5.1.1(v)): el token viejo ya no vale.
+    if (row.deleted_at)
+      return res.status(401).json({ error: "Esta cuenta fue eliminada." });
+    // Sesión revocada (token_version cambió, p. ej. al eliminar la cuenta).
+    if ((payload.token_version ?? 0) !== (row.token_version || 0))
+      return res.status(401).json({ error: "Sesión revocada. Vuelve a entrar." });
     // Vencimiento de planes con fecha (manuales): si plan_expires_at ya
     // pasó y NO hay suscripción de PayPal ACTIVA, el plan termina aquí.
     if (row.subscribed === 1 && row.plan_expires_at) {
@@ -381,11 +389,11 @@ router.get("/verify", ah(async (req, res) => {
   const page = (title, emoji, text, cta) =>
     `<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8">` +
     `<meta name="viewport" content="width=device-width,initial-scale=1.0">` +
-    `<title>${title} — Reaviva</title>` +
+    `<title>${title} — Reaviva tu Fe</title>` +
     `<link rel="icon" type="image/png" href="/favicon.png"></head>` +
     `<body style="margin:0;background:#faf6f1;font-family:-apple-system,'Segoe UI',Roboto,Arial,sans-serif;">` +
     `<div style="max-width:520px;margin:0 auto;padding:60px 20px;text-align:center;">` +
-    `<div style="font-size:1.5rem;font-weight:800;color:#4a3728;">Reaviva<span style="color:#c4704f;">.</span></div>` +
+    `<div style="font-size:1.5rem;font-weight:800;color:#4a3728;">Reaviva tu Fe<span style="color:#c4704f;">.</span></div>` +
     `<div style="font-size:3.5rem;margin:24px 0 12px;">${emoji}</div>` +
     `<h1 style="color:#4a3728;font-size:1.5rem;">${title}</h1>` +
     `<p style="color:#7a6252;line-height:1.6;">${text}</p>` +
@@ -399,7 +407,7 @@ router.get("/verify", ah(async (req, res) => {
     return res.status(400).send(page(
       "Link inválido", "⚠️",
       "Este link de confirmación no es válido. Vuelve a la página e inicia sesión para reenviar el correo de confirmación.",
-      "Ir a Reaviva"
+      "Ir a Reaviva tu Fe"
     ));
   }
   const row = await db.get("SELECT * FROM users WHERE verification_token = ?", token);
@@ -407,7 +415,7 @@ router.get("/verify", ah(async (req, res) => {
     return res.status(400).send(page(
       "Link inválido o ya usado", "⚠️",
       "Este link de confirmación no es válido o ya fue usado. Si ya confirmaste tu cuenta, entra directamente. Si no, inicia sesión para reenviar el correo.",
-      "Ir a Reaviva"
+      "Ir a Reaviva tu Fe"
     ));
   }
   await db.run("UPDATE users SET email_verified = 1, verification_token = NULL WHERE id = ?", row.id);
@@ -504,6 +512,14 @@ router.post("/login", loginLimiter, ah(async (req, res) => {
     return res.status(401).json({ error: "Cuenta suspendida permanentemente." });
   }
 
+  // Cuenta eliminada (soft-delete): el correo original ya no existe en
+  // users (pasó a deleted_<id>@deleted.reaviva), así que este caso solo
+  // se da si alguien intenta entrar con el correo de una cuenta borrada
+  // que aún figura en la tabla. En cualquier caso, no entra.
+  if (row.deleted_at) {
+    return res.status(401).json({ error: "Esta cuenta fue eliminada." });
+  }
+
   // Cuenta desactivada por 48h (3 contraseñas incorrectas).
   if (row.locked_until && row.locked_until > new Date().toISOString().slice(0, 19).replace("T", " ")) {
     return res.status(403).json({
@@ -597,7 +613,7 @@ router.post("/forgot-password", rateLimit({
       `background:#faf6f1;border-radius:12px;padding:20px;margin:16px 0;">${code}</div>` +
       `<p><b>⏳ Vence en 10 segundos.</b> Úsalo rápido.</p>` +
       `<p style="color:#a33;">Si no fuiste tú, ignora este correo y cambia tu contraseña.</p></div>`;
-    sendEmail({ to: row.email, subject: "🔑 Tu código temporal Reaviva (10 segundos)", html }).catch(() => {});
+    sendEmail({ to: row.email, subject: "🔑 Tu código temporal Reaviva tu Fe (10 segundos)", html }).catch(() => {});
     console.log(`[seguridad] código temporal enviado a ${email}`);
   }
   // Siempre responde ok (no revela si el correo existe).
@@ -692,6 +708,64 @@ router.post("/change-password", requireAuth, ah(async (req, res) => {
     await db.run("UPDATE password_reset_codes SET used = 1 WHERE user_id = ? AND used = 0", userId);
   } catch (e) {}
   res.json({ ok: true, message: "Contraseña actualizada ✅" });
+}));
+
+/* POST /api/auth/delete-account — eliminar la propia cuenta (App Store 5.1.1(v)).
+ *
+ *   Body: { password } (contraseña ACTUAL, obligatoria).
+ *   SOFT-DELETE (decisión de Georges 30 nov 2026: GUARDAR TODO para el
+ *   reporte policial — NADA se borra físicamente de la base):
+ *     - users.deleted_at = ahora; deleted_email = correo original.
+ *     - email = deleted_<id>@deleted.reaviva (libera el UNIQUE: el
+ *       correo original queda libre para registrarse de nuevo y ya no
+ *       se puede entrar con él); name = "Usuario eliminado"; bio = NULL.
+ *     - subscribed = 0 y token_version + 1 → el JWT actual deja de
+ *       valer en el acto (requireAuth y verifyToken lo rechazan).
+ *     - TODAS las filas relacionadas quedan intactas: progreso del
+ *       programa, diario, mensajes (DM y comunidad), fotos, RV,
+ *       compras y suscripciones — el admin las sigue viendo en reportes.
+ *   La suscripción de la tienda (Google Play / App Store) NO se cancela
+ *   con esto: la respuesta lo advierte y la app lo dice antes de
+ *   confirmar; el usuario debe cancelarla en la tienda. */
+router.post("/delete-account", requireAuth, ah(async (req, res) => {
+  const user = req.user;
+  if (user.is_admin === 1)
+    return res.status(403).json({ error: "La cuenta de administrador no se puede eliminar desde la app." });
+  if (user.deleted_at)
+    return res.status(400).json({ error: "Esta cuenta ya fue eliminada." });
+  const password = String(req.body?.password || "");
+  if (!password)
+    return res.status(400).json({ error: "Escribe tu contraseña actual para confirmar." });
+  const full = await db.get("SELECT password_hash, email, subscribed FROM users WHERE id = ?", user.id);
+  if (!full || !bcrypt.compareSync(password, full.password_hash)) {
+    // Contraseña incorrecta: la cuenta sigue intacta.
+    return res.status(401).json({ error: "La contraseña es incorrecta. Tu cuenta sigue activa." });
+  }
+  const emailOriginal = full.email;
+  // ¿Tiene suscripción de pago activa? (PayPal web o Play Billing).
+  const paypal = await db.get("SELECT status FROM paypal_subscriptions WHERE email = ?", String(emailOriginal || "").toLowerCase());
+  const play = await db.get(
+    "SELECT 1 AS x FROM play_purchases WHERE user_id = ? AND kind = 'subscription' AND status = 'granted' AND (expiry_ms IS NULL OR expiry_ms > ?)"
+  , user.id, Date.now());
+  const tieneSuscripcionActiva = full.subscribed === 1
+    || (paypal && paypal.status === "ACTIVE")
+    || !!play;
+  const correoBorrado = `deleted_${user.id}@deleted.reaviva`;
+  await db.run(
+    `UPDATE users
+     SET deleted_at = datetime('now'), deleted_email = ?, email = ?,
+         name = 'Usuario eliminado', bio = NULL, subscribed = 0,
+         token_version = COALESCE(token_version, 0) + 1
+     WHERE id = ?`
+  , emailOriginal, correoBorrado, user.id);
+  return res.json({
+    ok: true,
+    deleted: true,
+    tieneSuscripcionActiva,
+    advertenciaSuscripcion: tieneSuscripcionActiva
+      ? "Tu suscripción de la tienda (Google Play o App Store) NO se canceló con esto: debes cancelarla tú en la tienda (Google Play > Pagos y suscripciones, o App Store > Suscripciones), o seguirás pagando. El plan dentro de la app quedó desactivado."
+      : null,
+  });
 }));
 
 /* POST /api/auth/admin-login  { code }

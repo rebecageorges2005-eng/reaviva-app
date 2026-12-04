@@ -637,14 +637,14 @@ function bulkEmailHtml(bodyText) {
     `<body style="margin:0;padding:0;background:#faf6f1;font-family:-apple-system,'Segoe UI',Roboto,Arial,sans-serif;">` +
     `<div style="max-width:560px;margin:0 auto;padding:32px 20px;">` +
     `<div style="text-align:center;margin-bottom:24px;">` +
-    `<div style="font-size:1.6rem;font-weight:800;color:#4a3728;">Reaviva<span style="color:#c4704f;">.</span></div>` +
+    `<div style="font-size:1.6rem;font-weight:800;color:#4a3728;">Reaviva tu Fe<span style="color:#c4704f;">.</span></div>` +
     `<div style="font-size:.8rem;color:#7a6252;">30 días para soltar el dolor y recuperar tu paz</div>` +
     `</div>` +
     `<div style="background:#ffffff;border-radius:20px;padding:32px 28px;box-shadow:0 4px 20px rgba(74,55,40,.08);">` +
     paras +
     `</div>` +
     `<p style="text-align:center;font-size:.75rem;color:#7a6252;margin-top:20px;">` +
-    `Reaviva — tu proceso de sanación, un día a la vez 💛</p>` +
+    `Reaviva tu Fe — tu proceso de sanación, un día a la vez 💛</p>` +
     `</div></body></html>`
   );
 }
