@@ -164,7 +164,7 @@ function showBillingLockout(){
     '<div style="font-size:3rem">💳</div>' +
     "<h2 style=\"margin:8px 0\">Tu plan está pausado</h2>" +
     '<p style="color:#7a6252;line-height:1.55">El pago de renovación de tu plan no pudo procesarse y el plazo de gracia terminó. ' +
-    "Renueva tu plan para seguir usando Reaviva.</p>" +
+    "Renueva tu plan para seguir usando Reaviva tu Fe.</p>" +
     '<p style="color:#7a6252;line-height:1.55">💛 Tu progreso, tu diario y tu saldo de RV están guardados.</p>' +
     '<button class="btn btn-primary btn-block" style="margin-top:10px" onclick="startCheckout(\'monthly\')">Plan Mensual · $4.99/mes</button>' +
     '<button class="btn btn-block" style="margin-top:8px" onclick="startCheckout(\'yearly\')">⭐ Plan Anual · $39.99/año</button>' +
@@ -884,7 +884,7 @@ function showMustChangePassword(){
     <div style="text-align:center;padding:12px 0;">
       <div style="font-size:2.5rem">🔑</div>
       <h3>Cambia tu contraseña</h3>
-      <p style="font-size:.9rem;color:var(--cocoa-soft)">Por seguridad, crea una contraseña nueva para seguir usando Reaviva.</p>
+      <p style="font-size:.9rem;color:var(--cocoa-soft)">Por seguridad, crea una contraseña nueva para seguir usando Reaviva tu Fe.</p>
       <input id="new-pw1" type="password" class="field" placeholder="Nueva contraseña (mín. 6 caracteres)" style="margin-bottom:8px">
       <input id="new-pw2" type="password" class="field" placeholder="Repite la nueva contraseña" style="margin-bottom:8px">
       <div id="pw-change-err" style="color:#a33;font-size:.85rem;min-height:1.2em"></div>
@@ -1005,7 +1005,7 @@ function isStrongPassword(pw){
     /[^A-Za-z0-9]/.test(pw);
 }
 function strongPasswordMsg(){
-  return "La contraseña debe tener mínimo 8 caracteres, 1 mayúscula, 1 minúscula, 1 número y 1 carácter especial (ej: Reaviva#2026)";
+  return "La contraseña debe tener mínimo 8 caracteres, 1 mayúscula, 1 minúscula, 1 número y 1 carácter especial (ej: ReavivaTuFe#2026)";
 }
 async function doSignup(ev){
   ev.preventDefault();
@@ -2482,9 +2482,9 @@ function renderPerfil(){
       <div id="perfil-bio-line" style="margin:6px 0;font-size:.95rem;color:var(--cocoa)"></div>
       <div id="perfil-meta-line" style="margin:4px 0;font-size:.85rem;color:var(--cocoa-soft)"></div>
     </div>
-    <button class="btn btn-primary btn-block" onclick="openShareModal()" style="margin:14px 0 8px;font-size:1rem;padding:14px">📤 Compartir Reaviva</button>
+    <button class="btn btn-primary btn-block" onclick="openShareModal()" style="margin:14px 0 8px;font-size:1rem;padding:14px">📤 Compartir Reaviva tu Fe</button>
     <button id="affiliate-btn" class="btn btn-ghost btn-block" onclick="openAffiliateModal()" style="margin:0 0 14px;font-size:1rem;padding:12px">🤝 Afiliado · Gana 5 RV por referido<span id="affiliate-count"></span></button>
-    <p style="text-align:center;font-size:.85rem;color:var(--cocoa-soft)">¿Reaviva te está ayudando? Compártelo con alguien que lo necesite 💛</p>
+    <p style="text-align:center;font-size:.85rem;color:var(--cocoa-soft)">¿Reaviva tu Fe te está ayudando? Compártelo con alguien que lo necesite 💛</p>
     <div id="profile-links"></div>
     <div style="margin-top:18px;border-top:1px solid var(--hatch-widget-border);padding-top:14px">
       <div style="display:flex;align-items:center;justify-content:space-between">
@@ -5572,7 +5572,7 @@ async function openAffiliateModal(){
         <p style="font-size:.85rem;color:var(--cocoa-soft);margin:8px 0">Mensaje listo para compartir:</p>
         <div style="background:var(--hatch-widget-bg,#f7f1e8);border-radius:12px;padding:12px;margin:0 0 12px;text-align:left;font-size:.85rem">
           <span id="aff-msg">💔 ¿Terminaste una relación y no sabes cómo seguir?<br><br>
-          🌅 Descubrí <b>Reaviva</b>: un programa de 30 días para soltar el dolor y recuperar tu paz.<br><br>
+          🌅 Descubrí <b>Reaviva tu Fe</b>: un programa de 30 días para soltar el dolor y recuperar tu paz.<br><br>
           ✅ 7 días GRATIS · Sin tarjeta<br><br>
           👉 ${esc(j.link)}</span>
         </div>
