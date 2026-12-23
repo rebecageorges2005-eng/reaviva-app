@@ -732,6 +732,13 @@ async function migrate() {
       await db.exec("ALTER TABLE users ADD COLUMN referred_by INTEGER");
       console.log("[db] migración: users.referred_by agregada");
     }
+    if (!colsRef.includes("referral_bonus_paid")) {
+      await db.exec("ALTER TABLE users ADD COLUMN referral_bonus_paid INTEGER NOT NULL DEFAULT 0");
+      // Los referidos antiguos ya cobraron el bono al registrarse: marcarlos
+      // para no pagarlo dos veces cuando verifiquen.
+      await db.exec("UPDATE users SET referral_bonus_paid = 1 WHERE referred_by IS NOT NULL");
+      console.log("[db] migración: users.referral_bonus_paid agregada");
+    }
   } catch (e) {
     console.error("[db] migración referred_by:", e.message);
   }

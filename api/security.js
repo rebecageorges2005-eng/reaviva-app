@@ -17,10 +17,12 @@ const db = require("./db");
 
 /* ============ IP del cliente (Render está detrás de un proxy) ============ */
 function getClientIp(req) {
-  const xff = req.headers["x-forwarded-for"];
-  if (xff) {
-    const first = String(xff).split(",")[0].trim();
-    if (first) return first;
+  // req.ip ya aplica "trust proxy" de Express: tras Render devuelve la IP
+  // real del cliente; sin proxy, la del socket. NO usar x-forwarded-for
+  // crudo: cualquiera puede falsificarlo y evadir límites/bloqueos.
+  if (req.ip) {
+    const m = String(req.ip).match(/::ffff:(\d+\.\d+\.\d+\.\d+)$/);
+    return m ? m[1] : String(req.ip);
   }
   const ra = req.socket && req.socket.remoteAddress;
   if (ra) {
@@ -46,7 +48,9 @@ function isPrivateIp(ip) {
 async function isBlockedIp(ip) {
   if (!ip) return false;
   try {
-    const row = await db.get("SELECT ip FROM blocked_ips WHERE ip = ?", ip);
+    const row = await db.get(
+      `SELECT ip FROM blocked_ips WHERE ip = ?
+        AND (blocked_by = 'admin' OR blocked_at > datetime('now', '-1 day'))`, ip);
     return !!row;
   } catch (e) { return false; }
 }
@@ -223,17 +227,20 @@ function scanDetector(req, res, next) {
 }
 
 /* ============ Middleware: rechazar IPs bloqueadas ============ */
-function blockIpMiddleware(req, res, next) {
-  const ip = getClientIp(req);
-  if (ip && isBlockedIp(ip)) {
-    return res.status(403).json({ error: "Acceso denegado." });
-  }
+async function blockIpMiddleware(req, res, next) {
+  try {
+    const ip = getClientIp(req);
+    if (ip && !isPrivateIp(ip) && (await isBlockedIp(ip))) {
+      return res.status(403).json({ error: "Acceso denegado." });
+    }
+  } catch (e) { /* si la BD falla, no bloquear a todo el mundo */ }
   next();
 }
 
 /* ============ Cabeceras de seguridad ============ */
 function securityHeaders(req, res, next) {
   res.setHeader("X-Content-Type-Options", "nosniff");
+  res.setHeader("Strict-Transport-Security", "max-age=31536000; includeSubDomains");
   // SAMEORIGIN: el panel admin y la app usan el mismo origen; Jitsi abre en pestaña nueva.
   res.setHeader("X-Frame-Options", "SAMEORIGIN");
   res.setHeader("X-XSS-Protection", "1; mode=block");

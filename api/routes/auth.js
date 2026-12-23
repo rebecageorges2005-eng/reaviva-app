@@ -24,17 +24,22 @@ const router = express.Router();
  * - login: 10 intentos / 15 min (anti fuerza bruta)
  * - signup: 5 / hora (anti cuentas spam)
  * - admin-login: 10 / 15 min */
-const loginLimiter = (req, res, next) => next(); // TEMP DESACTIVADO
-const _loginLimiter = rateLimit({
-  max: 10, windowMs: 15 * 60 * 1000,
+// Límites razonables por IP real (trust proxy activo tras Render):
+// no bloquean a una familia/oficina compartiendo conexión, sí a la fuerza bruta.
+const loginLimiter = rateLimit({
+  max: 20, windowMs: 15 * 60 * 1000,
   message: "Demasiados intentos de acceso. Espera 15 minutos.",
   keyFn: () => "login",
 });
-const signupLimiter = (req, res, next) => next(); // TEMP DESACTIVADO
-const _signupLimiter = rateLimit({
-  max: 5, windowMs: 60 * 60 * 1000,
+const signupLimiter = rateLimit({
+  max: 10, windowMs: 60 * 60 * 1000,
   message: "Demasiados registros desde esta conexión. Espera una hora.",
   keyFn: () => "signup",
+});
+const adminLoginLimiter = rateLimit({
+  max: 10, windowMs: 15 * 60 * 1000,
+  message: "Demasiados intentos. Espera 15 minutos.",
+  keyFn: () => "admin-login",
 });
 // La clave se lee EN VIVO del entorno: server.js la resuelve (env var o la
 // persistida en Turso) antes de aceptar peticiones.
@@ -326,9 +331,15 @@ router.post("/signup", signupLimiter, ah(async (req, res) => {
   const exists = await db.get("SELECT id FROM users WHERE email = ?", email);
   if (exists) return res.status(409).json({ error: "Ese correo ya está registrado" });
 
-  // reCAPTCHA v2 (solo si está configurado y llegó el token).
+  // reCAPTCHA v2: si está configurado, en la WEB es obligatorio (omitir el
+  // token ya no lo salta). La app móvil no puede mostrar el widget y se
+  // exime por platform android/ios — riesgo residual: un bot puede fingir
+  // la plataforma; lo mitigan el límite de registro, la verificación de
+  // correo obligatoria y el bono de afiliado solo tras verificar.
   const recaptchaToken = String(req.body?.recaptchaToken || "").trim();
-  if (process.env.RECAPTCHA_SECRET_KEY && recaptchaToken) {
+  if (process.env.RECAPTCHA_SECRET_KEY && platform !== "android" && platform !== "ios") {
+    if (!recaptchaToken)
+      return res.status(400).json({ error: "Verifica que no eres un robot 🤖" });
     const human = await verifyRecaptcha(recaptchaToken, getClientIp(req));
     if (!human) return res.status(400).json({ error: "Verifica que no eres un robot 🤖" });
   }
@@ -358,17 +369,9 @@ router.post("/signup", signupLimiter, ah(async (req, res) => {
   const row = await db.get("SELECT * FROM users WHERE id = ?", info.lastInsertRowid);
   trackUserIp(row.id, req); // registra IP y país (asíncrono)
 
-  // Afiliado: 5 RV al referente por cada registro con su link.
-  if (referredBy) {
-    try {
-      await db.run("UPDATE users SET credits = COALESCE(credits, 0) + 5 WHERE id = ?", referredBy);
-      await db.run("INSERT INTO credit_spending (user_id, credits_used, reason) VALUES (?, ?, ?)",
-        referredBy, -5, "Bono afiliado: nuevo registro referido");
-      console.log(`[afiliado] +5 RV al usuario ${referredBy} por referido ${row.id}`);
-    } catch (e) {
-      console.error("[afiliado] error:", e.message);
-    }
-  }
+  // Afiliado: el bono de 5 RV se paga al VERIFICAR el correo del referido
+  // (ver GET /verify), no al registrarse: cuentas falsas sin correo real
+  // ya no generan RV.
 
   // Correo de verificación (fire-and-forget, no bloquea la respuesta).
   sendVerificationEmail({ to: email, name, token });
@@ -419,6 +422,19 @@ router.get("/verify", ah(async (req, res) => {
     ));
   }
   await db.run("UPDATE users SET email_verified = 1, verification_token = NULL WHERE id = ?", row.id);
+  // Bono de afiliado (+5 RV al referente), una sola vez por referido.
+  if (row.referred_by && !row.referral_bonus_paid) {
+    try {
+      const upd = await db.run(
+        "UPDATE users SET referral_bonus_paid = 1 WHERE id = ? AND COALESCE(referral_bonus_paid, 0) = 0", row.id);
+      if (upd && upd.changes > 0) {
+        await db.run("UPDATE users SET credits = COALESCE(credits, 0) + 5 WHERE id = ?", row.referred_by);
+        await db.run("INSERT INTO credit_spending (user_id, credits_used, reason) VALUES (?, ?, ?)",
+          row.referred_by, -5, "Bono afiliado: referido verificado " + row.id);
+        console.log(`[afiliado] +5 RV al usuario ${row.referred_by} por referido verificado ${row.id}`);
+      }
+    } catch (e) { console.error("[afiliado] error:", e.message); }
+  }
   // SEGUNDO correo: bienvenida/confirmación (fire-and-forget).
   sendWelcomeEmail({ to: row.email, name: row.name });
   res.send(page(
@@ -478,7 +494,7 @@ router.post("/login", loginLimiter, ah(async (req, res) => {
 
   const row = await db.get("SELECT * FROM users WHERE email = ?", email);
   if (!row || !bcrypt.compareSync(password, row.password_hash)) {
-    // recordFailedLogin(ip, req); // TEMP DESACTIVADO → IP bloqueada
+    recordFailedLogin(ip, req); // 10 fallos/15 min desde una IP → bloqueo temporal 24h
     // Bloqueo por contraseña incorrecta: 3 fallos → cuenta desactivada 48h.
     // (Solo si el correo existe, para no revelar qué correos están registrados.)
     let failedAttempts = 0;
@@ -578,7 +594,7 @@ router.post("/login", loginLimiter, ah(async (req, res) => {
 
 /* Genera un código numérico de 6 dígitos. */
 function newResetCode() {
-  return String(Math.floor(100000 + Math.random() * 900000));
+  return String(crypto.randomInt(100000, 1000000));
 }
 
 /* POST /api/auth/forgot-password { email }
@@ -771,14 +787,19 @@ router.post("/delete-account", requireAuth, ah(async (req, res) => {
 /* POST /api/auth/admin-login  { code }
  * Code-based admin access. Requires ADMIN_CODE env var to be set.
  * Creates the admin user on first use (email admin@reavivaapp.com). */
-router.post("/admin-login", loginLimiter, ah(async (req, res) => {
+router.post("/admin-login", adminLoginLimiter, ah(async (req, res) => {
   const adminCode = process.env.ADMIN_CODE;
   if (!adminCode)
     return res.status(503).json({ error: "Acceso de administrador no configurado" });
 
   const code = String(req.body?.code || "").trim();
-  if (!code || code !== adminCode)
+  const a = Buffer.from(code), b = Buffer.from(adminCode);
+  const okCode = a.length === b.length && crypto.timingSafeEqual(a, b);
+  if (!okCode) {
+    recordFailedLogin(getClientIp(req), req);
     return res.status(401).json({ error: "Código incorrecto" });
+  }
+  clearFailedLogins(getClientIp(req));
 
   const ADMIN_EMAIL = "admin@reavivaapp.com";
   let row = await db.get("SELECT * FROM users WHERE email = ?", ADMIN_EMAIL);
