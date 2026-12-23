@@ -88,13 +88,12 @@
 
   <section id="testimonios">
     <div class="container">
-      <h2 class="section-title" data-i18n="testi.title">Lo que dice la comunidad</h2>
-      <p class="section-sub" data-i18n="testi.sub">Miles de personas ya caminan este proceso con nosotros.</p>
+      <h2 class="section-title" data-i18n="testi.title">Lo que encontrarás dentro</h2>
+      <p class="section-sub" data-i18n="testi.sub">Un proceso guiado, honesto y a tu ritmo. Sin promesas mágicas.</p>
       <div class="grid-3">
-        <!-- PLACEHOLDER testimonials: reemplazar con testimonios reales de la comunidad -->
-        <div class="card"><p class="testi">"El día 3 me cayó como un balde de agua fría. Dejé de revisar su perfil esa misma semana."</p><footer>— Mariana, México</footer></div>
-        <div class="card"><p class="testi">"Llevaba meses en terapia y el ejercicio del día 9 me ayudó a nombrar lo que sentía por primera vez."</p><footer>— Camilo, Colombia</footer></div>
-        <div class="card"><p class="testi">"Terminé los 30 días y por primera vez en años siento que mi paz no depende de nadie."</p><footer>— Valeria, Perú</footer></div>
+        <div class="card"><p class="testi">📖 Cada día: un caso, una reflexión directa y un ejercicio por escrito para nombrar lo que sientes.</p></div>
+        <div class="card"><p class="testi">✍️ Tu diario emocional y tu progreso guardados, para ver cuánto avanzas un día a la vez.</p></div>
+        <div class="card"><p class="testi">💬 Una comunidad de apoyo donde nadie camina este proceso en soledad.</p></div>
       </div>
     </div>
   </section>
@@ -222,6 +221,14 @@
           <input id="signup-password2" class="field" type="password" data-i18n-ph="auth.ph_confirmpass" placeholder="Confirma tu contraseña" required autocomplete="new-password" minlength="6">
           <button type="button" class="pwd-toggle" onclick="togglePassword('signup-password2')" aria-label="Mostrar contraseña">👁️</button>
         </div>
+        <label style="display:flex;gap:8px;align-items:flex-start;font-size:.85rem;text-align:left;margin:10px 0">
+          <input type="checkbox" id="signup-terms" style="margin-top:3px;width:18px;height:18px;accent-color:var(--terra)">
+          <span>Acepto los <a href="terminos.html" target="_blank" rel="noopener">Términos de Servicio</a> y la <a href="privacidad.html" target="_blank" rel="noopener">Política de Privacidad</a>. Confirmo que tengo 18 años o más.</span>
+        </label>
+        <label style="display:flex;gap:8px;align-items:flex-start;font-size:.85rem;text-align:left;margin:0 0 10px">
+          <input type="checkbox" id="signup-marketing" style="margin-top:3px;width:18px;height:18px;accent-color:var(--terra)">
+          <span>Quiero recibir correos de saludo en fechas especiales (opcional; puedes darte de baja cuando quieras).</span>
+        </label>
         <p id="signup-err" class="auth-err"></p>
         <div id="recaptcha-box" style="margin:10px 0;display:flex;justify-content:center"></div>
         <button class="btn btn-primary btn-block" type="submit" data-i18n="auth.btn_signup">Crear mi cuenta gratis →</button>
@@ -563,6 +570,6 @@
 <script src="/program2.js?v=1"></script>
 <script src="/i18n.js?v=3"></script>
 <script src="/trivia.js?v=10"></script>
-<script src="/app.js?v=107"></script>
+<script src="/app.js?v=108"></script>
 </body>
 </html>
