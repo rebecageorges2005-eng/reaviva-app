@@ -225,3 +225,78 @@ function buildActivityPdf(opts) {
 }
 
 module.exports = { buildActivityPdf, FOOTER_TEXT, sanitizePdfText, fmtFechaAbs, fmtFecha };
+
+/* PDF genérico por secciones (reporte mensual automático y PDF previo
+ * a borrado, 23 dic 2026). Reutiliza el mismo encabezado con logo +
+ * "Reaviva tu Fe" y el pie "ING Georges Myson Jean Baptiste" en TODAS
+ * las hojas, estampados al final igual que buildActivityPdf.
+ * sections: [{ titulo, lineas: [string] }] */
+function buildSectionsPdf(opts) {
+  const o = opts || {};
+  const compress = o.compress !== false;
+  return new Promise((resolve, reject) => {
+    const doc = new PDFDocument({
+      size: "A4",
+      margins: { top: 72, bottom: 66, left: 50, right: 50 },
+      bufferPages: true,
+      compress,
+      info: { Title: sanitizePdfText(o.title || "Reporte — Reaviva tu Fe"), Author: "Reaviva tu Fe" },
+    });
+    const chunks = [];
+    doc.on("data", (c) => chunks.push(c));
+    doc.on("error", reject);
+    doc.on("end", () => resolve(Buffer.concat(chunks)));
+
+    doc.fillColor("#4a3728").font("Helvetica-Bold").fontSize(18)
+      .text(sanitizePdfText(o.title || "Reporte"), { width: 495 });
+    if (o.subtitle) {
+      doc.moveDown(0.3);
+      doc.fillColor("#7a6252").font("Helvetica").fontSize(11)
+        .text(sanitizePdfText(o.subtitle), { width: 495 });
+    }
+    doc.moveDown(0.3);
+    doc.fillColor("#7a6252").font("Helvetica").fontSize(9)
+      .text("Generado: " + fmtFechaAbs(o.generatedAt || new Date().toISOString().slice(0, 19).replace("T", " ")), { width: 495 });
+    doc.moveDown(0.8);
+
+    if (Array.isArray(o.summary) && o.summary.length) {
+      doc.fillColor("#4a3728").font("Helvetica-Bold").fontSize(12).text("Resumen");
+      doc.moveDown(0.3);
+      for (const row of o.summary) {
+        doc.fillColor("#4a3728").font("Helvetica").fontSize(10)
+          .text(sanitizePdfText(row.etiqueta) + ": ", { continued: true })
+          .font("Helvetica-Bold").text(sanitizePdfText(String(row.valor)));
+      }
+      doc.moveDown(0.8);
+    }
+
+    for (const sec of (Array.isArray(o.sections) ? o.sections : [])) {
+      doc.fillColor("#c4704f").font("Helvetica-Bold").fontSize(13)
+        .text(sanitizePdfText(sec.titulo || ""), { width: 495 });
+      doc.moveDown(0.25);
+      const lineas = Array.isArray(sec.lineas) ? sec.lineas : [];
+      if (!lineas.length) {
+        doc.fillColor("#7a6252").font("Helvetica").fontSize(10)
+          .text("Sin registros en este período.", { width: 495 });
+      }
+      doc.fillColor("#4a3728").font("Helvetica").fontSize(9.5);
+      for (const linea of lineas) {
+        doc.text(sanitizePdfText(linea), { width: 495 });
+      }
+      doc.moveDown(0.8);
+    }
+
+    const range = doc.bufferedPageRange();
+    for (let i = range.start; i < range.start + range.count; i++) {
+      doc.switchToPage(i);
+      const oldBottom = doc.page.margins.bottom;
+      doc.page.margins.bottom = 0;
+      drawHeader(doc);
+      drawFooter(doc, i + 1);
+      doc.page.margins.bottom = oldBottom;
+    }
+    doc.end();
+  });
+}
+
+module.exports.buildSectionsPdf = buildSectionsPdf;

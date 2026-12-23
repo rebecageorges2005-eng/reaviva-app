@@ -1319,6 +1319,52 @@ async function migrate() {
   } catch (e) {
     console.error("[db] migración cancelaciones:", e.message);
   }
+
+  /* Migración: reportes PDF automáticos + eventos de seguridad
+   * (pedido de Georges, 23 dic 2026).
+   * - admin_pdf_reports: historial de cada PDF generado (mensual
+   *   automático/manual y previo a borrado) CON copia del PDF en
+   *   base64 para descargarlo desde el panel. unique_key evita que
+   *   el mensual automático se envíe dos veces el mismo mes.
+   * - security_events: logins fallidos, bloqueos de IP, webhooks
+   *   rechazados y demás actividad sospechosa, para el PDF mensual.
+   *   Antes solo existían contadores/bloqueos vigentes, sin historial. */
+  try {
+    await db.exec(`
+      CREATE TABLE IF NOT EXISTS admin_pdf_reports (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        kind TEXT NOT NULL,
+        period_key TEXT,
+        unique_key TEXT UNIQUE,
+        title TEXT NOT NULL,
+        filename TEXT NOT NULL,
+        recipient TEXT NOT NULL,
+        email_status TEXT NOT NULL DEFAULT 'pending',
+        email_detail TEXT,
+        pdf_base64 TEXT NOT NULL,
+        pdf_bytes INTEGER NOT NULL DEFAULT 0,
+        pdf_sha256 TEXT,
+        summary_json TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        sent_at TEXT
+      );
+      CREATE INDEX IF NOT EXISTS idx_admin_pdf_reports_created ON admin_pdf_reports(created_at);
+      CREATE TABLE IF NOT EXISTS security_events (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        event_type TEXT NOT NULL,
+        ip TEXT,
+        email TEXT,
+        user_id INTEGER,
+        detail TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+      CREATE INDEX IF NOT EXISTS idx_security_events_created ON security_events(created_at);
+      CREATE INDEX IF NOT EXISTS idx_security_events_type ON security_events(event_type, created_at);
+    `);
+    console.log("[db] migración: tablas de reportes PDF y eventos de seguridad listas");
+  } catch (e) {
+    console.error("[db] migración reportes PDF / seguridad:", e.message);
+  }
 }
 
 /* ready: se resuelve cuando las migraciones terminan. server.js la espera

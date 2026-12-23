@@ -79,7 +79,7 @@ function buttonHtml(url, label) {
 
 /* Envía un correo vía Resend. No bloquea: devuelve una promesa que
  * nunca rechaza de forma fatal (los errores se registran en el log). */
-async function sendEmail({ to, subject, html, headers }) {
+async function sendEmail({ to, subject, html, headers, attachments }) {
   if (!isEmailConfigured()) {
     console.log(`[email] RESEND_API_KEY no configurada — correo NO enviado a ${to} (asunto: "${subject}")`);
     return { sent: false, reason: "no-api-key" };
@@ -91,7 +91,7 @@ async function sendEmail({ to, subject, html, headers }) {
         Authorization: "Bearer " + RESEND_API_KEY,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ from: FROM, to, subject, html, ...(headers ? { headers } : {}) }),
+      body: JSON.stringify({ from: FROM, to, subject, html, ...(headers ? { headers } : {}), ...(attachments && attachments.length ? { attachments } : {}) }),
       signal: AbortSignal.timeout(12000),
     });
     if (!r.ok) {
