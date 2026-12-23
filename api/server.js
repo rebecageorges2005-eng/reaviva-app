@@ -36,7 +36,11 @@ const { notificationsRouter, dailyAdminRouter } = require("./routes/notification
 const app = express();
 const PORT = Number(process.env.PORT || 3000);
 
-if (process.env.TRUST_PROXY === "true") app.set("trust proxy", 1);
+// Render siempre está tras su proxy: sin trust proxy TODOS los usuarios
+// comparten la IP del proxy y los límites por IP bloquean a todos a la vez
+// (por eso se desactivaron en su día). RENDER lo pone la plataforma.
+if (process.env.TRUST_PROXY === "true" || process.env.RENDER) app.set("trust proxy", 1);
+app.disable("x-powered-by");
 
 /* --- Seguridad: el JWT_SECRET se resuelve antes de aceptar peticiones
  * (ver el bloque db.ready al final): si hay variable de entorno se usa esa;
@@ -58,7 +62,7 @@ const {
  * 1. blockIpMiddleware: rechaza IPs bloqueadas antes que nada.
  * 2. securityHeaders: cabeceras anti-XSS/clickjacking en cada respuesta.
  * 3. scanDetector: detecta escaneo de rutas sensibles. */
-// app.use(blockIpMiddleware); // TEMP DESACTIVADO
+app.use(blockIpMiddleware);
 app.use(securityHeaders);
 // app.use(scanDetector); // TEMP DESACTIVADO
 
@@ -66,8 +70,8 @@ app.use(securityHeaders);
  * El polling del chat es cada 30s (~4-6 req/min por usuario), así que
  * 100/min no afecta el uso normal. El webhook de PayPal queda exento. */
 const apiLimiter = rateLimit({
-  max: 100, windowMs: 60 * 1000,
-  keyFn: () => "api",
+  max: 300, windowMs: 60 * 1000,
+  keyFn: () => "api", // rateLimit añade la IP a la clave: cubo por IP
 });
 app.use("/api/", (req, res, next) => {
   if (req.path === "/api/paypal/webhook") return next();
@@ -213,14 +217,27 @@ app.post("/api/contact", async (req, res) => {
  * solo hasta el día 7). Las etiquetas <audio> del navegador no envían
  * headers de autorización, así que el frontend pasa el JWT como ?token=.
  * Días 1–7: acceso libre. */
-app.use("/audio", (req, res, next) => {
-  const m = /^\/dia-(\d+)\.mp3$/.exec(req.path);
-  if (!m) return next();
-  const day = Number(m[1]);
-  if (day <= 7) return next();
-  const user = req.query.token ? verifyToken(String(req.query.token)) : null;
+app.use("/audio", async (req, res, next) => {
+  const dia = /^\/dia-(\d+)(?:-f)?\.mp3$/.exec(req.path);
+  const fase2 = /^\/f2-t\d+-d\d+(?:-f)?\.mp3$/.test(req.path);
+  if (!dia && !fase2) return next();
+  if (dia && Number(dia[1]) <= 7) return next(); // días 1-7 gratis
+  // Fase 2 y días 8-30 (masculino y femenino): plan de pago o admin.
+  const header = req.headers.authorization || "";
+  const token = header.startsWith("Bearer ") ? header.slice(7)
+    : (req.query.token || req.query.t || null);
+  const user = token ? await verifyToken(String(token)) : null;
   if (user && (user.subscribed === 1 || user.is_admin === 1)) return next();
   return res.status(403).send("Este día requiere un plan de pago 💎");
+});
+
+/* Rutas sensibles de escaneo: 404 directo, nunca el HTML de la SPA. */
+app.use((req, res, next) => {
+  if (/^\/(\.env|\.git|\.svn|wp-|phpmyadmin|config\.php)/i.test(req.path) ||
+      /\.(bak|sql|log)$/i.test(req.path)) {
+    return res.status(404).send("No encontrado");
+  }
+  next();
 });
 
 /* --- Serve the frontend SPA in production --- */
