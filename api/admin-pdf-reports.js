@@ -4,11 +4,11 @@
  *   1. ANTES de borrar cualquier cosa en una limpieza (cuentas
  *      eliminadas / registros): enviarle un PDF con TODO lo que se va
  *      a borrar. Ningún borrado permanente automático sin generar
- *      antes ese PDF, enviárselo a cashkissy@gmail.com y dejar copia
+ *      antes ese PDF, enviárselo a los dos correos de Georges y dejar copia
  *      registrada visible en el panel. Si el correo no sale, el
  *      borrado NO se ejecuta (createPreDeleteReport aborta).
  *   2. PDF MENSUAL automático (web + Android + iOS) a
- *      cashkissy@gmail.com: registrados por país, quiénes pagaron,
+ *      ambos correos de Georges: registrados por país, quiénes pagaron,
  *      quiénes cancelaron, usuarios nuevos, cuánto dinero entró,
  *      actividades sospechosas y dónde hay más público.
  *   3. Todo automático: el cron diario existente detecta el cambio de
@@ -42,7 +42,12 @@ const db = require("./db");
 const { sendEmail } = require("./email");
 const { buildSectionsPdf, fmtFechaAbs } = require("./report-pdf");
 
-const ADMIN_EMAIL = process.env.ADMIN_REPORT_EMAIL || "cashkissy@gmail.com";
+/* Destinatarios de reportes (Georges, 23 dic 2026): los DOS correos.
+ * ADMIN_REPORT_EMAIL puede traer uno o varios separados por coma. */
+const ADMIN_EMAILS = (process.env.ADMIN_REPORT_EMAIL ||
+  "mysonjeanbaptistegeorges@gmail.com,zoe.bagay2891@gmail.com")
+  .split(",").map((e) => e.trim()).filter(Boolean);
+const ADMIN_EMAIL = ADMIN_EMAILS.join(", ");
 const MESES = ["enero", "febrero", "marzo", "abril", "mayo", "junio",
   "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"];
 
@@ -323,21 +328,34 @@ async function storeAndEmailPdf({ kind, periodKey, uniqueKey, title, filename, b
     rowId = Number(r.lastInsertRowid);
   }
   const send = sender || sendEmail;
-  let result;
-  try {
-    result = await send({
-      to: ADMIN_EMAIL,
+  /* Envío a cada destinatario por separado: basta que al menos uno
+   * reciba para dar el envío por bueno (el guardián de borrado no se
+   * bloquea si un correo falla y el otro llega); el detalle por
+   * destinatario queda registrado en email_detail. */
+  const resultados = [];
+  for (const destino of ADMIN_EMAILS) {
+    let r;
+    try {
+      r = await send({
+        to: destino,
       subject,
       html: "<p>Hola Georges,</p><p>" + intro + "</p>" +
         "<p>El PDF va adjunto y también quedó guardado en tu panel admin " +
         "(Reportes → Historial de PDF automáticos) por si necesitas descargarlo otra vez.</p>" +
         "<p>Reaviva tu Fe</p>",
-      attachments: [{ filename, content: buf.toString("base64") }],
-    });
-  } catch (e) {
-    result = { sent: false, reason: e.message };
+        attachments: [{ filename, content: buf.toString("base64") }],
+      });
+    } catch (e) {
+      r = { sent: false, reason: e.message };
+    }
+    resultados.push({ to: destino, sent: !!(r && r.sent),
+      detail: (r && (r.id || r.reason)) || "" });
   }
-  const sent = !!(result && result.sent);
+  const sent = resultados.some((r) => r.sent);
+  const result = { sent, id: resultados.map((r) =>
+      r.to + ": " + (r.sent ? "enviado" : "falló") +
+      (r.detail ? " (" + r.detail + ")" : "")).join("; "),
+    reason: sent ? null : "falló en todos los destinatarios" };
   await db.run(
     `UPDATE admin_pdf_reports SET email_status = ?, email_detail = ?,
        sent_at = CASE WHEN ? = 1 THEN datetime('now') ELSE sent_at END
@@ -522,7 +540,7 @@ async function purgeDeletedAccounts(opts = {}) {
 }
 
 module.exports = {
-  ADMIN_EMAIL,
+  ADMIN_EMAIL, ADMIN_EMAILS,
   monthKeyOf, prevMonthKey, isValidMonthKey, monthLabel,
   logSecurityEvent,
   collectMonthly, buildMonthlyPdf, sendMonthlyReport, maybeSendMonthlyReport,
