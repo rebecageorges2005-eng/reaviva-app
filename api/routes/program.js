@@ -86,6 +86,19 @@ function phase2AudioFile(day, gender) {
 router.get("/audio/:day/:gender", ah(async (req, res) => {
   const day = Math.max(1, parseInt(req.params.day, 10) || 1);
   const gender = req.params.gender === "F" ? "F" : "M";
+  // Días 1-7 gratis; del 8 en adelante (incluida Fase 2) exige sesión con
+  // plan o admin. El token llega por Bearer o ?t=/?token= (<audio> no
+  // envía headers). Se propaga en la redirección al mp3.
+  const header = req.headers.authorization || "";
+  const token = header.startsWith("Bearer ") ? header.slice(7)
+    : (req.query.t || req.query.token || null);
+  if (day > 7) {
+    const user = token ? await verifyToken(String(token)) : null;
+    if (!user) return res.status(401).json({ error: "Inicia sesión para escuchar este día" });
+    if (user.subscribed !== 1 && user.is_admin !== 1)
+      return res.status(403).json({ error: "Este día requiere un plan de pago 💎" });
+  }
+  const qs = token ? "?token=" + encodeURIComponent(String(token)) : "";
   const row = await db.get("SELECT audio FROM program_audios WHERE day = ? AND gender = ?", day, gender);
   if (row && row.audio) {
     const m = String(row.audio).match(/^data:audio\/[a-z0-9.+-]+(?:;codecs=["']?[a-z0-9.+-]+["']?)?;base64,(.+)$/is);
@@ -93,12 +106,12 @@ router.get("/audio/:day/:gender", ah(async (req, res) => {
       const buf = Buffer.from(m[1], "base64");
       res.setHeader("Content-Type", "audio/mpeg");
       res.setHeader("Content-Length", buf.length);
-      res.setHeader("Cache-Control", "public, max-age=3600");
+      res.setHeader("Cache-Control", "private, max-age=3600");
       return res.send(buf);
     }
   }
-  if (day > 30) return res.redirect(302, phase2AudioFile(day, gender));
-  return res.redirect(302, "/audio/dia-" + day + (gender === "F" ? "-f" : "") + ".mp3");
+  if (day > 30) return res.redirect(302, phase2AudioFile(day, gender) + qs);
+  return res.redirect(302, "/audio/dia-" + day + (gender === "F" ? "-f" : "") + ".mp3" + qs);
 }));
 
 /* Audio viral extra del día (solo días 1-37). El token puede venir

@@ -20,6 +20,7 @@
 const express = require("express");
 const db = require("../db");
 const { ah } = db;
+const { requireAuth } = require("./auth");
 const { sendPaymentFailedEmail } = require("../email");
 
 const router = express.Router();
@@ -97,15 +98,15 @@ router.get("/paypal/plans", (req, res) => {
   });
 });
 
-/* POST /api/paypal/create-subscription  { plan: "monthly"|"yearly", email }
- * → { id, approveUrl }. MVP: no JWT required — the buyer's email travels in
- * custom_id so the webhook can match the subscription to the buyer. */
-router.post("/paypal/create-subscription", ah(async (req, res) => {
+/* POST /api/paypal/create-subscription  { plan: "monthly"|"yearly" }
+ * → { id, approveUrl }. Requiere sesión: el correo sale del token, nunca
+ * del body (antes cualquiera podía crear/corromper la suscripción de otro). */
+router.post("/paypal/create-subscription", requireAuth, ah(async (req, res) => {
   if (!paypalConfigured())
     return res.status(503).json({ error: "Pagos no configurados todavía" });
 
   const plan = req.body?.plan;
-  const email = String(req.body?.email || "").trim().toLowerCase();
+  const email = String(req.user.email || "").trim().toLowerCase();
   const planId = PLANS[plan] && PLANS[plan]();
   if (!planId || isPlaceholder(planId))
     return res.status(400).json({ error: "Plan inválido" });
@@ -155,10 +156,9 @@ router.post("/paypal/create-subscription", ah(async (req, res) => {
   }
 }));
 
-/* GET /api/paypal/status?email=… → { subscribed, planType } */
-router.get("/paypal/status", ah(async (req, res) => {
-  const email = String(req.query.email || "").trim().toLowerCase();
-  if (!email) return res.status(400).json({ error: "Email requerido" });
+/* GET /api/paypal/status → { subscribed, planType } del usuario en sesión. */
+router.get("/paypal/status", requireAuth, ah(async (req, res) => {
+  const email = String(req.user.email || "").trim().toLowerCase();
   const row = await db.get("SELECT status FROM paypal_subscriptions WHERE email = ?", email);
   const subscribed = row?.status === "ACTIVE";
   let planType = "free";
@@ -236,7 +236,10 @@ async function webhookHandler(req, res) {
       return res.status(500).send("Error verificando firma");
     }
   } else {
-    console.warn("[paypal] webhook sin PAYPAL_WEBHOOK_ID — firma NO verificada (solo desarrollo)");
+    // Fail-closed: sin PAYPAL_WEBHOOK_ID no se acepta ningún evento.
+    // (Antes se procesaban sin verificar: un POST falso activaba el plan.)
+    console.error("[paypal] webhook rechazado: falta PAYPAL_WEBHOOK_ID en el servidor");
+    return res.status(503).send("Webhook no configurado");
   }
 
   try {
