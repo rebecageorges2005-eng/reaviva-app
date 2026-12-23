@@ -44,6 +44,18 @@ function isPrivateIp(ip) {
   );
 }
 
+
+/* Historial de actividad sospechosa para el PDF mensual de Georges
+ * (23 dic 2026). Fire-and-forget: si la tabla aún no existe, no pasa nada. */
+function logSecurityEvent(eventType, ip, detail) {
+  try {
+    db.run(
+      "INSERT INTO security_events (event_type, ip, detail) VALUES (?, ?, ?)",
+      String(eventType).slice(0, 60), ip ? String(ip).slice(0, 64) : null,
+      detail ? String(detail).slice(0, 300) : null).catch(() => {});
+  } catch (e) { /* nunca romper el flujo de seguridad */ }
+}
+
 /* ============ IPs bloqueadas ============ */
 async function isBlockedIp(ip) {
   if (!ip) return false;
@@ -62,6 +74,7 @@ async function blockIp(ip, reason, by) {
       "INSERT OR IGNORE INTO blocked_ips (ip, reason, blocked_by) VALUES (?, ?, ?)"
     , ip, String(reason || "Actividad sospechosa").slice(0, 200), by || "auto");
     console.warn(`[seguridad] IP bloqueada: ${ip} — ${reason} (${by || "auto"})`);
+    logSecurityEvent("ip_bloqueada", ip, String(reason || "") + " (" + (by || "auto") + ")");
     return true;
   } catch (e) { return false; }
 }
@@ -271,6 +284,7 @@ function recordFailedLogin(ip, req) {
   if (!h || now >= h.resetAt) h = { count: 0, resetAt: now + 15 * 60 * 1000 };
   h.count += 1;
   failedLogins.set(ip, h);
+  logSecurityEvent("login_fallido", ip, "Intento " + h.count + " en 15 min");
   if (h.count >= 10) {
     blockIp(ip, `10+ logins fallidos en 15 min`, "auto");
     failedLogins.delete(ip);

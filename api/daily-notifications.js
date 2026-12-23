@@ -370,6 +370,15 @@ async function generateDailyNotifications(opts = {}) {
     } catch (e) {
       summary.failures.push({ userId: null, reason: "winback: " + e.message });
     }
+    /* PDF mensual automático para Georges (23 dic 2026): este cron
+     * diario detecta el cambio de mes y envía el reporte del mes
+     * anterior UNA sola vez (unique_key en admin_pdf_reports). */
+    try {
+      const { maybeSendMonthlyReport } = require("./admin-pdf-reports");
+      summary.monthlyReport = await maybeSendMonthlyReport();
+    } catch (e) {
+      summary.failures.push({ userId: null, reason: "reporte-mensual: " + e.message });
+    }
   }
   return summary;
 }
