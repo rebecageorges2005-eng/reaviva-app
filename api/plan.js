@@ -97,6 +97,20 @@ function trialEnded(user) {
   return Date.now() - t > TRIAL_MS;
 }
 
+/* inTrial(user, atMs): el usuario está DENTRO de su prueba gratuita de
+ * 7 días en el instante dado (por defecto, ahora): sin plan, no admin
+ * y registrado hace <= 7 días. Lo usa la trivia para la reactivación
+ * gratuita de corazones a las 24h durante la prueba (orden de Georges,
+ * 23 dic 2026): se evalúa en el momento en que se agotaron los
+ * corazones, para honrar la espera aunque cumpla justo al vencer. */
+function inTrial(user, atMs = Date.now()) {
+  if (!user || user.is_admin === 1 || user.subscribed === 1) return false;
+  if (!user.created_at) return false;
+  const t = new Date(String(user.created_at).replace(" ", "T") + "Z").getTime();
+  if (isNaN(t)) return false;
+  return atMs >= t && atMs - t <= TRIAL_MS;
+}
+
 /* billingAccess(user): reglas de cobro automático de PayPal.
  * - El pago es automático: PayPal cobra solo al vencimiento (suscripción recurrente).
  * - Al culminar el mes/anual sin pago: 48 HORAS DE GRACIA con acceso total.
@@ -142,4 +156,4 @@ async function billingAccess(user) {
   return { blocked: false, reason: null, graceUntil: null };
 }
 
-module.exports = { getPlanType, normalizePlan, avatarFor, iniciales, displayProfile, trialEnded, billingAccess };
+module.exports = { getPlanType, normalizePlan, avatarFor, iniciales, displayProfile, trialEnded, inTrial, billingAccess };
