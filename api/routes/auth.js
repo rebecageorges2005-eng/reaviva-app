@@ -7,7 +7,12 @@ const jwt = require("jsonwebtoken");
 const crypto = require("crypto");
 const db = require("../db");
 const { ah } = db;
-const { sendVerificationEmail, sendWelcomeEmail, sendLoginAlertEmail } = require("../email");
+const { sendVerificationEmail, sendWelcomeEmail, sendLoginAlertEmail, verifyUnsubscribeToken } = require("../email");
+
+/* Versión vigente de términos + privacidad (fecha de la última
+ * actualización publicada en web/terminos.html y web/privacidad.html).
+ * Se guarda con la aceptación de cada registro. */
+const TERMS_VERSION = "2026-12-23";
 const { getPlanType, billingAccess } = require("../plan");
 const {
   getClientIp,
@@ -75,6 +80,8 @@ function publicUser(row) {
     ultimoAcceso: row.last_seen || null,
     gender: row.gender || null,
     bio: row.bio || null,
+    // Consentimiento de correos de saludo (para el interruptor en perfil).
+    marketingOptIn: row.marketing_opt_in === 1 && !row.email_unsubscribed_at,
   };
 }
 
@@ -328,6 +335,18 @@ router.post("/signup", signupLimiter, ah(async (req, res) => {
   const platformRaw = String(req.body?.platform || "").trim().toLowerCase();
   const platform = ["android", "ios", "web"].includes(platformRaw) ? platformRaw : null;
 
+  // Aceptación de términos + privacidad (casilla obligatoria, 23 dic 2026).
+  // La web y la app nueva mandan acceptedTerms: true. La app móvil YA
+  // instalada (builds anteriores sin casilla) no lo manda: para no
+  // romper su registro, a android/ios sin el campo se les registra la
+  // aceptación con la versión vigente al crear la cuenta (los términos
+  // se le muestran en la tienda y en la app); la web SÍ lo exige siempre.
+  const acceptedTerms = req.body?.acceptedTerms === true;
+  if (!acceptedTerms && platform !== "android" && platform !== "ios")
+    return res.status(400).json({ error: "Debes aceptar los Términos de Servicio y la Política de Privacidad para crear tu cuenta." });
+  // Consentimiento de marketing SEPARADO y opcional (correos de saludo).
+  const marketingOptIn = req.body?.marketingOptIn === true ? 1 : 0;
+
   const exists = await db.get("SELECT id FROM users WHERE email = ?", email);
   if (exists) return res.status(409).json({ error: "Ese correo ya está registrado" });
 
@@ -365,7 +384,7 @@ router.post("/signup", signupLimiter, ah(async (req, res) => {
     }
     if (refUser) referredBy = refUser.id;
   }
-  const info = await db.run("INSERT INTO users (email, name, password_hash, email_verified, verification_token, referred_by, birthdate, gender, country, platform) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?)", email, name, hash, token, referredBy, birthdate, gender, country, platform);
+  const info = await db.run("INSERT INTO users (email, name, password_hash, email_verified, verification_token, referred_by, birthdate, gender, country, platform, terms_accepted_at, terms_version, marketing_opt_in, marketing_opt_in_at) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, CASE WHEN ? = 1 THEN datetime('now') ELSE NULL END)", email, name, hash, token, referredBy, birthdate, gender, country, platform, TERMS_VERSION, marketingOptIn, marketingOptIn);
   const row = await db.get("SELECT * FROM users WHERE id = ?", info.lastInsertRowid);
   trackUserIp(row.id, req); // registra IP y país (asíncrono)
 
@@ -892,4 +911,233 @@ router.post("/profile/bio", requireAuth, ah(async (req, res) => {
   res.json({ ok: true, bio });
 }));
 
-module.exports = { router, requireAuth, verifyToken };
+/* ---------- Cumplimiento legal (23 dic 2026) ---------- */
+
+function legalPage(title, emoji, text, extraHtml) {
+  return `<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8">` +
+    `<meta name="viewport" content="width=device-width,initial-scale=1.0">` +
+    `<title>${title} — Reaviva tu Fe</title>` +
+    `<link rel="icon" type="image/png" href="/favicon.png"></head>` +
+    `<body style="margin:0;background:#faf6f1;font-family:-apple-system,'Segoe UI',Roboto,Arial,sans-serif;">` +
+    `<div style="max-width:520px;margin:0 auto;padding:60px 20px;text-align:center;">` +
+    `<div style="font-size:1.5rem;font-weight:800;color:#4a3728;">Reaviva tu Fe<span style="color:#c4704f;">.</span></div>` +
+    `<div style="font-size:3.5rem;margin:24px 0 12px;">${emoji}</div>` +
+    `<h1 style="color:#4a3728;font-size:1.5rem;">${title}</h1>` +
+    `<p style="color:#7a6252;line-height:1.6;">${text}</p>` +
+    (extraHtml || "") +
+    `<p style="margin-top:24px;"><a href="/" style="color:#c4704f;">Ir a Reaviva tu Fe</a></p>` +
+    `</div></body></html>`;
+}
+
+/* Baja de correos masivos. GET muestra confirmación (los escáneres de
+ * correo que precargan enlaces NO dan de baja a nadie); POST confirma
+ * (también es el one-click de List-Unsubscribe-Post). Token firmado
+ * HMAC por usuario+correo: no se puede dar de baja a otro. */
+async function unsubscribeUser(req) {
+  const uid = Number(req.query.u || req.body?.u || 0);
+  const token = String(req.query.t || req.body?.t || "");
+  if (!uid || !token) return null;
+  const row = await db.get("SELECT id, email, deleted_at FROM users WHERE id = ?", uid);
+  if (!row || row.deleted_at) return null;
+  if (!verifyUnsubscribeToken(row.id, row.email, token)) return null;
+  return row;
+}
+router.get("/unsubscribe", ah(async (req, res) => {
+  const row = await unsubscribeUser(req);
+  if (!row) return res.status(400).send(legalPage("Enlace no válido", "⚠️",
+    "Este enlace de baja no es válido. Si quieres dejar de recibir correos de saludo, escríbenos desde la página de contacto."));
+  const action = "/api/auth/unsubscribe?u=" + row.id + "&t=" + encodeURIComponent(String(req.query.t || ""));
+  return res.send(legalPage("¿Dejar de recibir correos de saludo?", "💌",
+    "Ya no recibirás los correos de saludo y fechas especiales de Reaviva tu Fe. Los correos necesarios de tu cuenta (confirmación, seguridad y avisos de tu plan) seguirán llegando.",
+    `<form method="POST" action="${action}"><button type="submit" style="display:inline-block;margin-top:16px;background:#c4704f;color:#fff;border:0;cursor:pointer;font-weight:700;padding:14px 34px;border-radius:12px;font-size:1rem;">Sí, darme de baja</button></form>`));
+}));
+router.post("/unsubscribe", ah(async (req, res) => {
+  const row = await unsubscribeUser(req);
+  if (!row) return res.status(400).send(legalPage("Enlace no válido", "⚠️",
+    "Este enlace de baja no es válido."));
+  await db.run(
+    "UPDATE users SET email_unsubscribed_at = datetime('now'), marketing_opt_in = 0 WHERE id = ?",
+    row.id);
+  return res.send(legalPage("Listo, te diste de baja 💛", "✅",
+    "Ya no recibirás correos de saludo de Reaviva tu Fe. Tu cuenta y tu progreso siguen igual; puedes volver a activar los correos cuando quieras desde tu perfil."));
+}));
+
+/* POST /api/auth/marketing-consent { optIn: true|false } (con sesión):
+ * activa o desactiva el consentimiento de correos de saludo. */
+router.post("/marketing-consent", requireAuth, ah(async (req, res) => {
+  const optIn = req.body?.optIn === true ? 1 : 0;
+  await db.run(
+    `UPDATE users SET marketing_opt_in = ?,
+       marketing_opt_in_at = CASE WHEN ? = 1 THEN datetime('now') ELSE marketing_opt_in_at END,
+       email_unsubscribed_at = CASE WHEN ? = 1 THEN NULL ELSE datetime('now') END
+     WHERE id = ?`, optIn, optIn, optIn, req.user.id);
+  res.json({ ok: true, marketingOptIn: optIn === 1 });
+}));
+
+/* GET /api/auth/export-data (con sesión): descarga JSON con los datos
+ * básicos del PROPIO usuario (perfil, progreso, diario, plan, RV).
+ * Nunca incluye contraseña, tokens ni datos de otros usuarios. */
+router.get("/export-data", requireAuth, ah(async (req, res) => {
+  const u = await db.get(
+    `SELECT id, email, name, birthdate, gender, country, country_code, bio,
+            platform, created_at, email_verified, subscribed, plan_type,
+            plan_expires_at, credits, terms_accepted_at, terms_version,
+            marketing_opt_in, email_unsubscribed_at, program_start, last_login_at
+     FROM users WHERE id = ?`, req.user.id);
+  if (!u) return res.status(404).json({ error: "Usuario no encontrado" });
+  const progress = await db.all(
+    "SELECT day, done_at FROM progress WHERE user_id = ? ORDER BY day", u.id);
+  const journal = await db.all(
+    "SELECT date, mood, text, updated_at FROM journal WHERE user_id = ? ORDER BY date", u.id);
+  const data = {
+    exportadoEl: new Date().toISOString(),
+    perfil: {
+      id: u.id, nombre: u.name, correo: u.email,
+      fechaNacimiento: u.birthdate, sexo: u.gender, pais: u.country,
+      codigoPais: u.country_code, bio: u.bio, plataforma: u.platform,
+      registradoEl: u.created_at, correoVerificado: u.email_verified === 1,
+      inicioPrograma: u.program_start, ultimoAcceso: u.last_login_at,
+    },
+    plan: {
+      suscrito: u.subscribed === 1, tipo: u.plan_type,
+      venceEl: u.plan_expires_at, saldoRV: u.credits || 0,
+    },
+    consentimientos: {
+      terminosAceptadosEl: u.terms_accepted_at,
+      versionTerminos: u.terms_version,
+      correosDeSaludo: u.marketing_opt_in === 1 && !u.email_unsubscribed_at,
+    },
+    progreso: progress.map((p) => ({ dia: p.day, completadoEl: p.done_at })),
+    diario: journal.map((j) => ({ fecha: j.date, animo: j.mood, texto: j.text, actualizadoEl: j.updated_at })),
+  };
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  res.setHeader("Content-Disposition", 'attachment; filename="mis-datos-reaviva-tu-fe.json"');
+  return res.send(JSON.stringify(data, null, 2));
+}));
+
+/* GET /api/auth/subscription (con sesión): origen del plan y cómo
+ * gestionarlo/cancelarlo según dónde se compró (PayPal web, Google
+ * Play o App Store). La app/web muestran el botón con esta info. */
+router.get("/subscription", requireAuth, ah(async (req, res) => {
+  const u = req.user;
+  const planType = getPlanType(u);
+  let source = "none", manageUrl = null, instructions = null;
+  if (u.is_admin === 1) {
+    source = "admin";
+  } else if (u.subscribed === 1) {
+    const paypal = await db.get(
+      "SELECT status FROM paypal_subscriptions WHERE email = ?",
+      String(u.email || "").toLowerCase()).catch(() => null);
+    const play = await db.get(
+      "SELECT 1 AS x FROM play_purchases WHERE user_id = ? AND kind = 'subscription' AND status = 'granted' AND (expiry_ms IS NULL OR expiry_ms > ?)",
+      u.id, Date.now()).catch(() => null);
+    if (play) {
+      source = "google_play";
+      manageUrl = "https://play.google.com/store/account/subscriptions?package=com.reaviva.app";
+      instructions = "Tu suscripción es de Google Play: gestiónala o cancélala en Google Play > Pagos y suscripciones > Suscripciones. Tu acceso sigue hasta el final del período pagado.";
+    } else if (paypal && paypal.status === "ACTIVE") {
+      source = "paypal";
+      manageUrl = "https://www.paypal.com/myaccount/autopay/";
+      instructions = "Tu suscripción es de PayPal (web): gestiónala o cancélala en PayPal > Configuración > Pagos > Pagos automáticos. Tu acceso sigue hasta el final del período pagado.";
+    } else if (u.platform === "ios") {
+      source = "app_store";
+      manageUrl = "https://apps.apple.com/account/subscriptions";
+      instructions = "Tu suscripción es del App Store: gestiónala o cancélala en Ajustes > tu nombre > Suscripciones (o en el enlace). Tu acceso sigue hasta el final del período pagado.";
+    } else {
+      source = "manual";
+      instructions = "Tu plan fue activado por el equipo de Reaviva tu Fe y no se renueva automáticamente. Si tienes dudas, escríbenos desde Contacto.";
+    }
+  }
+  res.json({
+    subscribed: u.subscribed === 1,
+    planType,
+    source,
+    planExpiresAt: u.plan_expires_at || null,
+    autoRenews: source === "paypal" || source === "google_play" || source === "app_store",
+    manageUrl,
+    instructions,
+  });
+}));
+
+/* POST /api/auth/cancel-subscription { reason? } (con sesión).
+ * Botón de cancelación visible y fácil (pedido de Georges):
+ *   - PayPal: cancela DE VERDAD vía API; acceso hasta fin del período.
+ *   - Google Play / App Store: no se puede cancelar por el usuario;
+ *     se registra como pending_store y se devuelve enlace+instrucciones
+ *     para completarla en la tienda.
+ *   - Plan manual: se desactiva de inmediato.
+ * Toda cancelación queda registrada (panel admin) y arranca la ventana
+ * de mensajes de regreso de 90 días (ver api/winback.js). */
+router.post("/cancel-subscription", requireAuth, ah(async (req, res) => {
+  const u = req.user;
+  if (u.is_admin === 1)
+    return res.status(403).json({ error: "La cuenta de administrador no tiene suscripción que cancelar." });
+  if (u.subscribed !== 1)
+    return res.status(400).json({ error: "No tienes una suscripción activa." });
+  const reason = String(req.body?.reason || "").trim().slice(0, 300) || null;
+  const planType = getPlanType(u);
+
+  // Origen del plan (misma lógica que GET /subscription).
+  const paypal = await db.get(
+    "SELECT status, next_billing_date FROM paypal_subscriptions WHERE email = ?",
+    String(u.email || "").toLowerCase()).catch(() => null);
+  const play = await db.get(
+    "SELECT expiry_ms FROM play_purchases WHERE user_id = ? AND kind = 'subscription' AND status = 'granted' AND (expiry_ms IS NULL OR expiry_ms > ?) ORDER BY expiry_ms DESC LIMIT 1",
+    u.id, Date.now()).catch(() => null);
+
+  let source, status = "cancelled", effectiveUntil = u.plan_expires_at || null;
+  let manageUrl = null, message;
+
+  if (play) {
+    source = "google_play";
+    status = "pending_store";
+    effectiveUntil = play.expiry_ms ? new Date(Number(play.expiry_ms)).toISOString().slice(0, 10) : effectiveUntil;
+    manageUrl = "https://play.google.com/store/account/subscriptions?package=com.reaviva.app";
+    message = "Tu suscripción es de Google Play y solo tú puedes cancelarla en la tienda: abre el enlace, elige Reaviva tu Fe y toca Cancelar. Tu acceso sigue hasta el final del período pagado. Registramos tu cancelación 💛";
+  } else if (paypal && paypal.status === "ACTIVE") {
+    source = "paypal";
+    // Require perezoso: billing.js requiere auth.js (evita el ciclo).
+    const { cancelPaypalSubscription } = require("./billing");
+    const r = await cancelPaypalSubscription(u.email, reason || undefined);
+    if (!r.ok) {
+      await db.run(
+        `INSERT INTO subscription_cancellations (user_id, email, name, plan_type, source, reason, status, effective_until, winback_until)
+         VALUES (?, ?, ?, ?, 'paypal', ?, 'failed', ?, NULL)`,
+        u.id, u.email, u.name || null, planType, reason, effectiveUntil).catch(() => {});
+      return res.status(502).json({
+        error: "No pudimos cancelar tu suscripción de PayPal automáticamente. Puedes cancelarla en PayPal > Pagos automáticos, o escríbenos desde Contacto y te ayudamos.",
+        manageUrl: "https://www.paypal.com/myaccount/autopay/",
+      });
+    }
+    effectiveUntil = r.nextBillingDate || effectiveUntil;
+    if (effectiveUntil)
+      await db.run("UPDATE users SET plan_expires_at = ? WHERE id = ?", String(effectiveUntil).slice(0, 10), u.id);
+    message = "Tu suscripción de PayPal quedó cancelada ✅ No se te cobrará de nuevo. Tu acceso sigue activo hasta el final del período ya pagado, y tu progreso y tus RV se conservan 💛";
+  } else if (u.platform === "ios") {
+    source = "app_store";
+    status = "pending_store";
+    manageUrl = "https://apps.apple.com/account/subscriptions";
+    message = "Tu suscripción es del App Store y solo tú puedes cancelarla en tu iPhone: Ajustes > tu nombre > Suscripciones > Reaviva tu Fe > Cancelar. Tu acceso sigue hasta el final del período pagado. Registramos tu cancelación 💛";
+  } else {
+    source = "manual";
+    await db.run("UPDATE users SET subscribed = 0, plan_type = NULL, plan_expires_at = NULL WHERE id = ?", u.id);
+    effectiveUntil = null;
+    message = "Tu plan quedó cancelado ✅ Tu cuenta sigue activa en modo gratuito y tu progreso y tus RV se conservan 💛";
+  }
+
+  const info = await db.run(
+    `INSERT INTO subscription_cancellations
+       (user_id, email, name, plan_type, source, reason, status, effective_until, winback_until)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, datetime('now', '+90 days'))`,
+    u.id, u.email, u.name || null, planType, source, reason, status,
+    effectiveUntil ? String(effectiveUntil).slice(0, 10) : null);
+  return res.json({
+    ok: true,
+    cancellationId: Number(info.lastInsertRowid),
+    source, status, planType,
+    effectiveUntil: effectiveUntil ? String(effectiveUntil).slice(0, 10) : null,
+    manageUrl, message,
+  });
+}));
+
+module.exports = { router, requireAuth, verifyToken, TERMS_VERSION };
