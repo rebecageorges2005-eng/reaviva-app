@@ -22,6 +22,16 @@
  *   de al menos 30 RV, los corazones vuelven solos y GRATIS (sin descuento).
  *   Si el saldo es menor de 30 RV, la renovación de 48 horas NO se aplica:
  *   el usuario debe comprar RV (plan mínimo $12 USD = 120 RV).
+ * - REACTIVACIÓN EN PRUEBA 24H (orden de Georges, 23 dic 2026): durante
+ *   los 7 días gratis, si el usuario agota los corazones, vuelven solos
+ *   y GRATIS a las 24 horas de haberse agotado, SIN exigir saldo RV.
+ *   La elegibilidad se evalúa en el instante en que se agotaron (si se
+ *   agotaron dentro de la prueba, la espera se honra aunque cumpla justo
+ *   al vencer el día 7). Fuera de la prueba no aplica: rigen la recarga
+ *   de 30 RV y la renovación 48h de arriba. Como la prueba dura 7 días,
+ *   el máximo de reactivaciones gratis es ~1 por día de prueba; cada
+ *   una abre un ciclo nuevo (regalía posible una vez por ciclo, igual
+ *   que en la renovación 48h). Usuarios con plan: sin cambio.
  *
  * SIN REPETICIONES (orden de Georges, 12 nov 2026): una pregunta NUNCA
  * se repite a un usuario hasta que haya visto todo el banco. Cada
@@ -38,6 +48,7 @@ const db = require("../db");
 const { ah } = db;
 const { requireAuth } = require("./auth");
 const { getRV } = require("../spam");
+const { inTrial } = require("../plan");
 const QUESTIONS = require("../trivia-questions");
 
 const router = express.Router();
@@ -49,6 +60,7 @@ const RV_START = 30;          // 3 corazones × 10 RV
 const RV_PER_ERROR = 5;       // medio corazón por error
 const RV_RECHARGE = 30;       // costo exacto de la recarga
 const RENEW_MS = 48 * 60 * 60 * 1000;
+const TRIAL_RENEW_MS = 24 * 60 * 60 * 1000; // reactivación gratis en prueba (23 dic 2026)
 
 /* Fecha YYYY-MM-DD en America/La_Paz para un instante dado. */
 function dayKeyLaPaz(date = new Date()) {
@@ -135,12 +147,19 @@ async function streakFor(userId) {
   return streak;
 }
 
-/* Estado de corazones del usuario, aplicando la renovación de 48h si toca.
- * Devuelve { hearts, cycleStartedAt, cycleNo, depletedAt, renewsAt }.
- * La renovación GRATIS exige 48h en 0 Y saldo >= 30 RV (orden de Georges).
+/* Estado de corazones del usuario, aplicando la renovación que toque.
+ * Devuelve { hearts, cycleStartedAt, cycleNo, depletedAt, renewsAt,
+ *            renewed, trialRenewal, inTrial }.
+ * - Renovación GRATIS 48h: exige 48h en 0 Y saldo >= 30 RV.
+ * - Reactivación GRATIS en prueba 24h (Georges, 23 dic 2026): si los
+ *   corazones se agotaron dentro de los 7 días gratis, vuelven a las
+ *   24h sin exigir saldo. trialRenewal=true indica que la próxima
+ *   reactivación (en renewsAt) es gratis por esta regla.
  * cycle_no sube en cada renovación/recarga: identifica el ciclo sin
  * depender de marcas de tiempo (dos ciclos en el mismo segundo chocarían). */
-async function heartsState(userId) {
+async function heartsState(user) {
+  const userId = user.id;
+  const trialNow = inTrial(user);
   let row = await db.get("SELECT * FROM trivia_hearts WHERE user_id = ?", userId);
   if (!row) {
     const now = utcStamp();
@@ -148,26 +167,30 @@ async function heartsState(userId) {
       "INSERT INTO trivia_hearts (user_id, hearts, cycle_started_at, cycle_no, depleted_at, updated_at) VALUES (?, ?, ?, 1, NULL, ?)",
       userId, RV_START, now, now
     );
-    return { hearts: RV_START, cycleStartedAt: now, cycleNo: 1, depletedAt: null, renewsAt: null, renewed: false };
+    return { hearts: RV_START, cycleStartedAt: now, cycleNo: 1, depletedAt: null, renewsAt: null, renewed: false, trialRenewal: false, inTrial: trialNow };
   }
   const cycleNo = row.cycle_no || 1;
   if (row.hearts <= 0 && row.depleted_at) {
     const depletedMs = new Date(row.depleted_at.replace(" ", "T") + "Z").getTime();
-    if (!isNaN(depletedMs) && Date.now() - depletedMs >= RENEW_MS) {
-      const balance = await getRV(userId);
-      if (balance >= RV_RECHARGE) {
+    // ¿Se agotaron dentro de la prueba gratuita? Entonces la
+    // reactivación gratis es a las 24h, sin exigir saldo RV.
+    const trialDepleted = !isNaN(depletedMs) && inTrial(user, depletedMs);
+    const waitMs = trialDepleted ? TRIAL_RENEW_MS : RENEW_MS;
+    if (!isNaN(depletedMs) && Date.now() - depletedMs >= waitMs) {
+      const balanceOk = trialDepleted || (await getRV(userId)) >= RV_RECHARGE;
+      if (balanceOk) {
         const now = utcStamp();
         await db.run(
           "UPDATE trivia_hearts SET hearts = ?, cycle_started_at = ?, cycle_no = ?, depleted_at = NULL, updated_at = ? WHERE user_id = ?",
           RV_START, now, cycleNo + 1, now, userId
         );
-        return { hearts: RV_START, cycleStartedAt: now, cycleNo: cycleNo + 1, depletedAt: null, renewsAt: null, renewed: true };
+        return { hearts: RV_START, cycleStartedAt: now, cycleNo: cycleNo + 1, depletedAt: null, renewsAt: null, renewed: true, trialRenewal: trialDepleted, inTrial: trialNow };
       }
     }
-    const renewsAt = new Date(new Date(row.depleted_at.replace(" ", "T") + "Z").getTime() + RENEW_MS).toISOString();
-    return { hearts: 0, cycleStartedAt: row.cycle_started_at, cycleNo, depletedAt: row.depleted_at, renewsAt, renewed: false };
+    const renewsAt = isNaN(depletedMs) ? null : new Date(depletedMs + waitMs).toISOString();
+    return { hearts: 0, cycleStartedAt: row.cycle_started_at, cycleNo, depletedAt: row.depleted_at, renewsAt, renewed: false, trialRenewal: trialDepleted, inTrial: trialNow };
   }
-  return { hearts: row.hearts, cycleStartedAt: row.cycle_started_at, cycleNo, depletedAt: row.depleted_at, renewsAt: null, renewed: false };
+  return { hearts: row.hearts, cycleStartedAt: row.cycle_started_at, cycleNo, depletedAt: row.depleted_at, renewsAt: null, renewed: false, trialRenewal: false, inTrial: trialNow };
 }
 
 /* RV ganados en el ciclo actual (para mostrar "ya ganaste X RV"). */
@@ -226,7 +249,7 @@ router.get("/today", requireAuth, ah(async (req, res) => {
   const questions = (await dealQuestions(req.user.id)).map(q => ({
     id: q.id, q: q.q, options: q.options,
   }));
-  const [best, streak, hearts] = [await bestScore(req.user.id), await streakFor(req.user.id), await heartsState(req.user.id)];
+  const [best, streak, hearts] = [await bestScore(req.user.id), await streakFor(req.user.id), await heartsState(req.user)];
   const played = await db.get(
     "SELECT COUNT(*) AS c FROM trivia_attempts WHERE user_id = ? AND day_key = ?",
     req.user.id, dayKeyLaPaz()
@@ -237,6 +260,8 @@ router.get("/today", requireAuth, ah(async (req, res) => {
     rvEarnedToday: await rvEarnedInCycle(req.user.id, hearts.cycleNo),
     rvLeftToday: hearts.hearts,
     renewsAt: hearts.renewsAt,
+    trialRenewal: !!hearts.trialRenewal,
+    inTrial: !!hearts.inTrial,
     rvBalance: await getRV(req.user.id),
   });
 }));
@@ -288,7 +313,7 @@ router.post("/finish", requireAuth, ah(async (req, res) => {
   const errors = results.length - correct;
 
   // Aplicar los errores a los corazones del ciclo.
-  const before = await heartsState(req.user.id);
+  const before = await heartsState(req.user);
   const heartsAfter = Math.max(0, before.hearts - RV_PER_ERROR * errors);
   const now = utcStamp();
   const depletedAt = heartsAfter <= 0 ? (before.depletedAt || now) : null;
@@ -318,22 +343,25 @@ router.post("/finish", requireAuth, ah(async (req, res) => {
     req.user.id, dayKeyLaPaz(), score, correct, results.length, rvEarned, before.cycleNo
   );
   const [best, streak] = [await bestScore(req.user.id), await streakFor(req.user.id)];
-  const after = await heartsState(req.user.id);
+  const after = await heartsState(req.user);
   res.json({
     score, correct, total: results.length, results, best, streak,
     rvEarned, rvBalance: await getRV(req.user.id),
     rvLeftToday: after.hearts, renewsAt: after.renewsAt,
+    trialRenewal: !!after.trialRenewal, inTrial: !!after.inTrial,
   });
 }));
 
 /* POST /api/trivia/recharge — recarga los corazones en 0.
+ * - En prueba: si se agotaron dentro de los 7 días y pasaron 24h,
+ *   reactivación GRATIS sin exigir saldo (la aplica heartsState).
  * - Si ya pasaron 48h en 0 y el saldo es >= 30 RV: renovación GRATIS.
  * - Si no: descuenta EXACTAMENTE 30 RV de la cuenta principal (solo si
  *   el saldo alcanza; si no alcanza, NO se aplica ningún cambio).
  * - Si el saldo es menor de 30 RV: 402 con needPack (comprar RV). */
 router.post("/recharge", requireAuth, ah(async (req, res) => {
   await ensureTables();
-  const state = await heartsState(req.user.id);
+  const state = await heartsState(req.user);
   if (state.hearts > 0) {
     // Corazones llenos: o nunca se acabaron, o la renovación de 48h
     // acaba de aplicar (gratis, sin descuento).
@@ -346,8 +374,12 @@ router.post("/recharge", requireAuth, ah(async (req, res) => {
   );
   if (!upd || upd.changes <= 0) {
     return res.status(402).json({
-      error: "Necesitas al menos 30 RV para recargar tus corazones.",
-      needPack: true, rvBalance: await getRV(req.user.id),
+      error: state.trialRenewal
+        ? "Tus corazones vuelven gratis en unas horas (estás en tus 7 días de prueba)."
+        : "Necesitas al menos 30 RV para recargar tus corazones.",
+      needPack: !state.trialRenewal,
+      renewsAt: state.renewsAt, trialRenewal: !!state.trialRenewal,
+      inTrial: !!state.inTrial, rvBalance: await getRV(req.user.id),
     });
   }
   await db.run(
