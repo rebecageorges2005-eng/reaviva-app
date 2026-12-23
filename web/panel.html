@@ -565,6 +565,22 @@ async function loadBulkLog(){
       '<p style="color:var(--cocoa-soft)">Aún no hay envíos masivos.</p>';
   }catch(e){ if(box) box.innerHTML='<p style="color:#a33">Error cargando historial</p>'; }
 }
+/* ---------- ❌ Cancelaciones y mensajes de regreso ---------- */
+async function loadCancellations(){
+  var box=$("#cancellations-box");
+  if(!box) return;
+  try{
+    var d=await api("GET","/api/admin/cancellations");
+    var rows=d.cancelaciones||[];
+    if(!rows.length){ box.innerHTML='<p style="color:var(--cocoa-soft)">Aún no hay cancelaciones registradas. 🎉</p>'; return; }
+    var origen={paypal:"PayPal",google_play:"Google Play",app_store:"App Store",manual:"Manual"};
+    box.innerHTML='<table><thead><tr><th>Usuario</th><th>Correo</th><th>Fecha</th><th>Plan</th><th>Origen</th><th>Motivo</th><th>Estado</th><th>Correos de regreso</th><th>Último correo</th></tr></thead><tbody>'+
+      rows.map(function(x){
+        var estado=x.volvio?"✅ Volvió":(x.regresoDetenido?("⏹️ "+esc(x.regresoDetenido)):(x.estado==="pending_store"?"⏳ Falta cancelar en tienda":(x.estado==="failed"?"⚠️ Falló":"💌 En regreso hasta "+esc(x.regresoHasta||""))));
+        return '<tr><td>'+esc(x.usuario)+'</td><td>'+esc(x.correo)+'</td><td style="white-space:nowrap">'+esc(x.fecha)+'</td><td>'+esc(x.plan)+'</td><td>'+esc(origen[x.origen]||x.origen)+'</td><td>'+esc(x.motivo)+'</td><td>'+estado+'</td><td>'+x.correosRegreso+'</td><td style="white-space:nowrap">'+esc(x.ultimoCorreoRegreso||"—")+'</td></tr>';
+      }).join("")+'</tbody></table>';
+  }catch(e){ box.innerHTML='<p style="color:#a33">Error cargando cancelaciones</p>'; }
+}
 async function sendReminderNow(){
   try{
     var d=await api("POST","/api/admin/message-templates/remind",{});
@@ -708,7 +724,7 @@ async function render(){
       '</div>'+
       '<h2 class="sec">📬 Correo masivo</h2>'+
       '<div class="block">'+
-      '<p style="font-size:.85rem;color:var(--cocoa-soft);margin-bottom:10px">Envía un correo a todos los usuarios, a los de un país, o a usuarios elegidos. Usa un mensaje preescrito (solo tú puedes modificarlo) o escribe uno libre. <b>Nada se envía sin que revises la vista previa y confirmes.</b></p>'+
+      '<p style="font-size:.85rem;color:var(--cocoa-soft);margin-bottom:10px">Envía un correo de saludo a los usuarios que aceptaron recibirlos (consentimiento en el registro o en su perfil), a los de un país, o a usuarios elegidos. Cada correo lleva enlace para darse de baja. Usa un mensaje preescrito (solo tú puedes modificarlo) o escribe uno libre. <b>Nada se envía sin que revises la vista previa y confirmes.</b></p>'+
       '<div id="bulk-upcoming" style="margin-bottom:10px"></div>'+
       '<h4>📝 Mensaje</h4>'+
       '<div class="toolbar"><select id="bulk-template" class="field" onchange="onBulkTemplateChange()" style="flex:1;min-width:220px"><option value="">✍️ Mensaje libre (escribe abajo)</option></select> '+
@@ -724,6 +740,11 @@ async function render(){
       '<div id="bulk-preview" style="margin-top:10px"></div>'+
       '<h4 style="margin-top:18px">📜 Historial de envíos masivos</h4>'+
       '<div id="bulk-log" class="scroll-box small"><p style="color:var(--cocoa-soft)">Cargando…</p></div>'+
+      '</div>'+
+      '<h2 class="sec">❌ Cancelaciones y mensajes de regreso</h2>'+
+      '<div class="block">'+
+      '<p style="font-size:.85rem;color:var(--cocoa-soft);margin-bottom:10px">Quiénes cancelaron su suscripción (usuario, correo, fecha, plan y origen). A cada uno se le envía un mensaje cálido de regreso <b>cada 48 horas durante 90 días</b>, hasta que vuelva, se dé de baja de correos o elimine su cuenta. Aquí ves cuántos correos van y cuándo fue el último.</p>'+
+      '<div id="cancellations-box" class="scroll-box small"><p style="color:var(--cocoa-soft)">Cargando…</p></div>'+
       '</div>'+
       '<h2 class="sec">🔗 Link Pub</h2>'+
       '<div class="block"><p style="font-size:.85rem;color:var(--cocoa-soft);margin-bottom:10px">Publica un link en el <b>perfil</b> de los usuarios (tu canal de YouTube, tu blog…). Aparece con el logo de la plataforma y solo lo ven los usuarios que elijas. Si no hay links para un usuario, la sección no se muestra.</p><div id="linkpub"><p style="color:var(--cocoa-soft)">Cargando…</p></div></div>'+
@@ -766,7 +787,7 @@ async function render(){
       '<h2 class="sec">🚫 Seguridad: usuarios baneados</h2>'+
       '<div class="block"><p style="font-size:.85rem;color:var(--cocoa-soft);margin-bottom:10px">Cuentas suspendidas permanentemente. No pueden entrar y sus tokens quedan invalidados.</p>'+
       '<div class="scroll-box small"><table><thead><tr><th>Nombre</th><th>Email</th><th>País</th><th>Motivo</th><th></th></tr></thead><tbody id="banned-body"><tr><td colspan="5">Cargando…</td></tr></tbody></table></div></div>';
-    loadGrowth(); loadUsers(); loadSent(); loadCommunity(); loadBackupEmail(); loadBlockedIps(); loadBannedUsers(); loadMuseReports(); loadLinkPub(); loadContactMessages(); loadVideoMentions(); loadChatAlias(); loadProgramContent(); loadAdminReports(); loadBulkEmail();
+    loadGrowth(); loadUsers(); loadSent(); loadCommunity(); loadBackupEmail(); loadBlockedIps(); loadBannedUsers(); loadMuseReports(); loadLinkPub(); loadContactMessages(); loadVideoMentions(); loadChatAlias(); loadProgramContent(); loadAdminReports(); loadBulkEmail(); loadCancellations();
   }catch(e){ if(e.message==="AUTH") authFail(); else $("#app").innerHTML='<div class="err">No se pudo cargar el panel: '+esc(e.message)+'</div>'; }
 }
 

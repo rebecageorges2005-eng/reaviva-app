@@ -738,6 +738,7 @@ function saveSession(token, user){
     gender: user.gender || null,
     bio: user.bio || null,
     pais: user.pais || null,
+    marketingOptIn: user.marketingOptIn === true,
   });
   store.set("reaviva_admin", user.isAdmin === true);
   store.set("reaviva_paid", user.subscribed === true || user.isAdmin === true);
@@ -1047,6 +1048,12 @@ async function doSignup(ev){
   if(!country){
     errBox.textContent = "Elige tu país 🌎"; return;
   }
+  // Casilla obligatoria de términos + privacidad (legal 23 dic 2026).
+  const acceptedTerms = $("#signup-terms") ? $("#signup-terms").checked : false;
+  if(!acceptedTerms){
+    errBox.textContent = "Acepta los Términos de Servicio y la Política de Privacidad para crear tu cuenta."; return;
+  }
+  const marketingOptIn = $("#signup-marketing") ? $("#signup-marketing").checked : false;
   // Si el captcha está visible, exigir que lo marquen.
   let recaptchaToken = null;
   if(recaptchaWidgetId !== null){
@@ -1058,7 +1065,7 @@ async function doSignup(ev){
     const r = await fetch("/api/auth/signup", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, email, password, birthdate, gender, country, recaptchaToken, platform: "web", referred_by: localStorage.getItem("reaviva_ref") || null })
+      body: JSON.stringify({ name, email, password, birthdate, gender, country, recaptchaToken, platform: "web", acceptedTerms, marketingOptIn, referred_by: localStorage.getItem("reaviva_ref") || null })
     });
     const j = await r.json();
     if(!r.ok){ errBox.textContent = j.error || "No se pudo crear la cuenta. Inténtalo de nuevo."; return; }
@@ -2500,6 +2507,20 @@ function renderPerfil(){
       <p style="text-align:center;font-size:.8rem;color:var(--cocoa-soft);margin-top:6px">¿Algo no funciona o tienes una idea? Escríbenos aquí.</p>
     </div>
     <div style="margin-top:18px;border-top:1px solid var(--hatch-widget-border);padding-top:14px">
+      <h3 style="margin:0 0 10px;font-size:1.05rem">Mi suscripción y mis datos</h3>
+      <div id="perfil-suscripcion"><p style="text-align:center;color:var(--cocoa-soft);font-size:.9rem">Cargando tu suscripción…</p></div>
+      <button class="btn btn-ghost btn-block" onclick="exportMyData()" style="margin-top:10px">⬇️ Exportar mis datos (JSON)</button>
+      <label style="display:flex;gap:8px;align-items:flex-start;font-size:.88rem;text-align:left;margin:12px 0 0">
+        <input type="checkbox" id="perfil-marketing" ${u.marketingOptIn ? "checked" : ""} onchange="toggleMarketingConsent(this)" style="margin-top:3px;width:18px;height:18px;accent-color:var(--terra)">
+        <span>Quiero recibir correos de saludo en fechas especiales. Puedes desactivarlo cuando quieras.</span>
+      </label>
+      <p style="text-align:center;font-size:.82rem;margin-top:12px">
+        <a href="terminos.html" target="_blank" rel="noopener">Términos de Servicio</a> ·
+        <a href="privacidad.html" target="_blank" rel="noopener">Política de Privacidad</a> ·
+        <a href="contacto.html" target="_blank" rel="noopener">Contacto</a>
+      </p>
+    </div>
+    <div style="margin-top:18px;border-top:1px solid var(--hatch-widget-border);padding-top:14px">
       <button class="btn btn-ghost btn-block" onclick="togglePwForm()">🔑 Cambiar contraseña</button>
       <div id="pw-form" style="display:none;margin-top:10px">
         <input id="pw-cur" type="password" class="field" placeholder="Contraseña actual" style="margin-bottom:8px">
@@ -2513,6 +2534,104 @@ function renderPerfil(){
   renderPerfilBioMeta();
   loadAffiliateCount();
   loadProfileLinks();
+  loadSubscriptionInfo();
+}
+
+/* ---------- Suscripción, exportar datos y correos (legal 23 dic 2026) ---------- */
+async function loadSubscriptionInfo(){
+  const box = $("#perfil-suscripcion");
+  if(!box) return;
+  try{
+    const r = await fetch("/api/auth/subscription", { headers: authHeaders() });
+    if(!r.ok) throw new Error("err");
+    const s = await r.json();
+    if(!s.subscribed){
+      box.innerHTML = `<p style="font-size:.92rem;color:var(--cocoa-soft)">No tienes una suscripción activa. Cuando actives un plan, aquí verás cómo gestionarlo o cancelarlo.</p>`;
+      return;
+    }
+    const planTxt = s.planType === "annual" ? "Plan Anual" : "Plan Mensual";
+    const vence = s.planExpiresAt ? `<p style="font-size:.88rem;color:var(--cocoa-soft);margin:4px 0">Período actual hasta: <b>${esc(String(s.planExpiresAt).slice(0,10))}</b>${s.autoRenews ? " · se renueva automáticamente" : ""}</p>` : "";
+    box.innerHTML = `
+      <p style="font-size:.95rem;margin:0"><b>${planTxt}</b> activo ✅</p>
+      ${vence}
+      ${s.instructions ? `<p style="font-size:.88rem;color:var(--cocoa-soft);margin:6px 0">${esc(s.instructions)}</p>` : ""}
+      ${s.manageUrl ? `<a class="btn btn-ghost btn-block" href="${esc(s.manageUrl)}" target="_blank" rel="noopener" style="margin-top:8px">Gestionar suscripción</a>` : ""}
+      <button class="btn btn-block" onclick="openCancelSubscription()" style="margin-top:10px;background:none;border:1px solid #c0392b;color:#c0392b">Cancelar suscripción</button>
+      <div id="cancel-sub-box" style="display:none;margin-top:10px;text-align:left">
+        <p style="font-size:.9rem">¿Seguro que quieres cancelar? Tu acceso sigue hasta el final del período ya pagado y tu progreso se conserva. 💛</p>
+        <input id="cancel-sub-reason" class="field" maxlength="300" placeholder="Motivo (opcional): cuéntanos por qué te vas" style="margin:8px 0">
+        <p id="cancel-sub-err" class="auth-err"></p>
+        <button class="btn btn-block" onclick="confirmCancelSubscription()" style="background:#c0392b;color:#fff">Sí, cancelar mi suscripción</button>
+        <button class="btn btn-ghost btn-block" onclick="document.getElementById('cancel-sub-box').style.display='none'" style="margin-top:8px">No, quiero quedarme</button>
+      </div>`;
+  }catch(e){
+    box.innerHTML = `<p style="font-size:.9rem;color:var(--cocoa-soft)">No se pudo cargar tu suscripción. Inténtalo de nuevo en un momento.</p>`;
+  }
+}
+
+function openCancelSubscription(){
+  const box = $("#cancel-sub-box");
+  if(box) box.style.display = "";
+}
+async function confirmCancelSubscription(){
+  const errBox = $("#cancel-sub-err");
+  const reason = $("#cancel-sub-reason") ? $("#cancel-sub-reason").value.trim() : "";
+  if(errBox) errBox.textContent = "Cancelando…";
+  try{
+    const r = await fetch("/api/auth/cancel-subscription", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...authHeaders() },
+      body: JSON.stringify({ reason: reason || null }),
+    });
+    const j = await r.json().catch(() => ({}));
+    if(!r.ok){
+      if(errBox) errBox.innerHTML = esc(j.error || "No se pudo cancelar. Inténtalo de nuevo.") +
+        (j.manageUrl ? ` <a href="${esc(j.manageUrl)}" target="_blank" rel="noopener">Abrir PayPal</a>` : "");
+      return;
+    }
+    toast(j.message || "Suscripción cancelada 💛");
+    if(j.manageUrl) window.open(j.manageUrl, "_blank", "noopener");
+    loadSubscriptionInfo();
+  }catch(e){
+    if(errBox) errBox.textContent = "Sin conexión con el servidor. Revisa tu internet.";
+  }
+}
+
+async function exportMyData(){
+  try{
+    const r = await fetch("/api/auth/export-data", { headers: authHeaders() });
+    if(!r.ok) throw new Error("err");
+    const blob = await r.blob();
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "mis-datos-reaviva-tu-fe.json";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 4000);
+    toast("Tus datos se descargaron 💛");
+  }catch(e){
+    toast("No se pudieron exportar tus datos. Inténtalo de nuevo.");
+  }
+}
+
+async function toggleMarketingConsent(input){
+  const optIn = !!input.checked;
+  try{
+    const r = await fetch("/api/auth/marketing-consent", {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...authHeaders() },
+      body: JSON.stringify({ optIn }),
+    });
+    if(!r.ok) throw new Error("err");
+    const u = currentUser();
+    if(u){ u.marketingOptIn = optIn; saveSession(store.get("reaviva_token", null), u); }
+    toast(optIn ? "Correos de saludo activados 💛" : "Ya no recibirás correos de saludo.");
+  }catch(e){
+    input.checked = !optIn;
+    toast("No se pudo guardar. Inténtalo de nuevo.");
+  }
 }
 
 /* ---------- Link Pub: links del admin en mi perfil ----------
