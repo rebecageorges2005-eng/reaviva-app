@@ -1166,7 +1166,7 @@ async function refreshPaidStatus(){
   const u = currentUser();
   if(!u || !u.email) return;
   try{
-    const r = await fetch("/api/paypal/status?email=" + encodeURIComponent(u.email));
+    const r = await fetch("/api/paypal/status", { headers: authHeaders() });
     if(!r.ok) return; // backend sin PayPal o sin registro: conserva el valor local
     const j = await r.json();
     store.set("reaviva_paid", !!j.subscribed);
@@ -1930,7 +1930,7 @@ function openDay(d){
       <div class="part">${esc(p.part)}</div>
       <h2>Día ${p.day} · ${esc(gtext(p.title))}</h2>
     </div>
-    <div class="block audio-block"><h4>🎧 Escuchar</h4><audio controls preload="none" src="/api/program/audio/${p.day}/${userGender()==="F"?"F":"M"}" style="width:100%"></audio></div>
+    <div class="block audio-block"><h4>🎧 Escuchar</h4><audio controls preload="none" src="/api/program/audio/${p.day}/${userGender()==="F"?"F":"M"}?t=${encodeURIComponent(store.get("reaviva_token","")||"")}" style="width:100%"></audio></div>
     ${(p.day>=1 && p.day<=37 && VIRAL_TITLES[p.day-1]) ? `<div class="block audio-block"><h4>🎙️ Reflexión de Relaciones</h4><p style="margin:0 0 8px">${esc(VIRAL_TITLES[p.day-1])}</p><audio controls preload="none" src="/api/program/viral-audio/${p.day}?t=${encodeURIComponent(store.get("reaviva_token", "") || "")}" style="width:100%"></audio></div>` : ""}
     <div class="block case"><h4>📖 El caso</h4><p>${esc(gtext(p.caso))}</p></div>
     <div class="block"><h4>💭 Reflexión</h4><p>${esc(gtext(p.reflexion))}</p></div>
@@ -4828,8 +4828,8 @@ async function startCheckout(plan){
   try{
     const r = await fetch("/api/paypal/create-subscription", {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ plan, email: u.email })
+      headers: { "Content-Type": "application/json", ...authHeaders() },
+      body: JSON.stringify({ plan })
     });
     const j = await r.json().catch(()=>({}));
     if(!r.ok) throw new Error(j.error || ("HTTP " + r.status));
