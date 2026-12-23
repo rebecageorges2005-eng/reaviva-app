@@ -9,6 +9,8 @@
  */
 "use strict";
 
+const crypto = require("crypto");
+
 const SITE_URL = (process.env.SITE_URL || "https://www.reavivaapp.com").replace(/\/$/, "");
 const RESEND_API_KEY = process.env.RESEND_API_KEY || "";
 const FROM = "Reaviva tu Fe <noreply@reavivaapp.com>";
@@ -19,6 +21,30 @@ function isEmailConfigured() {
 
 function verificationUrl(token) {
   return SITE_URL + "/api/auth/verify?token=" + encodeURIComponent(token);
+}
+
+/* ---- Baja de correos masivos (unsubscribe firmado) ----
+ * Token HMAC-SHA256 sobre "userId:email" con el secreto del servidor
+ * (JWT_SECRET ya resuelto por server.js en producción). Sin el secreto
+ * no se puede falsificar la baja de otro usuario. El enlace lleva a
+ * GET /api/auth/unsubscribe (página de confirmación) y acepta POST
+ * directo para el one-click de List-Unsubscribe-Post (Gmail/Yahoo). */
+function unsubscribeSecret() {
+  return process.env.JWT_SECRET || process.env.ADMIN_CODE || "dev-secret-change-me";
+}
+function unsubscribeToken(userId, email) {
+  return crypto.createHmac("sha256", unsubscribeSecret())
+    .update(String(userId) + ":" + String(email || "").toLowerCase())
+    .digest("hex");
+}
+function verifyUnsubscribeToken(userId, email, token) {
+  const expected = unsubscribeToken(userId, email);
+  const a = Buffer.from(String(token || "")), b = Buffer.from(expected);
+  return a.length === b.length && crypto.timingSafeEqual(a, b);
+}
+function unsubscribeUrl(userId, email) {
+  return SITE_URL + "/api/auth/unsubscribe?u=" + encodeURIComponent(userId) +
+    "&t=" + unsubscribeToken(userId, email);
 }
 
 /* Plantilla base del correo: cálida, con la marca Reaviva. */
@@ -53,7 +79,7 @@ function buttonHtml(url, label) {
 
 /* Envía un correo vía Resend. No bloquea: devuelve una promesa que
  * nunca rechaza de forma fatal (los errores se registran en el log). */
-async function sendEmail({ to, subject, html }) {
+async function sendEmail({ to, subject, html, headers }) {
   if (!isEmailConfigured()) {
     console.log(`[email] RESEND_API_KEY no configurada — correo NO enviado a ${to} (asunto: "${subject}")`);
     return { sent: false, reason: "no-api-key" };
@@ -65,7 +91,7 @@ async function sendEmail({ to, subject, html }) {
         Authorization: "Bearer " + RESEND_API_KEY,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ from: FROM, to, subject, html }),
+      body: JSON.stringify({ from: FROM, to, subject, html, ...(headers ? { headers } : {}) }),
       signal: AbortSignal.timeout(12000),
     });
     if (!r.ok) {
@@ -234,9 +260,36 @@ async function sendDailyProgressEmail({ to, name, programDay, phase, part, taskT
   return sendEmail({ to, subject: pending ? `Tienes pendiente el día ${programDay} en Reaviva tu Fe 💛` : `Tu día ${programDay} en Reaviva tu Fe 💛`, html });
 }
 
+/* Correo: aviso previo a la renovación automática del plan ANUAL.
+ * Lo dispara generateDailyNotifications cuando plan_expires_at está a
+ * 7 días o menos (una sola vez por vencimiento). Transaccional: no
+ * lleva baja de marketing, pero sí cómo cancelar según el origen. */
+async function sendRenewalReminderEmail({ to, name, expiresAt }) {
+  const safeName = String(name || "amigo/a").replace(/[<>&"]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;", '"': "&quot;" }[c]));
+  let fecha = "";
+  if (expiresAt) {
+    const d = new Date(String(expiresAt).replace(" ", "T") + "Z");
+    if (!isNaN(d)) fecha = d.toLocaleDateString("es-ES", { day: "numeric", month: "long", year: "numeric", timeZone: "America/La_Paz" });
+  }
+  const subject = "Tu plan Anual de Reaviva tu Fe se renueva pronto 💛";
+  const html = emailShell(
+    subject,
+    `<p style="color:#4a3728;line-height:1.6;">Hola ${safeName},</p>` +
+    `<p style="color:#4a3728;line-height:1.6;">Te avisamos con tiempo: tu <b>plan Anual</b> de Reaviva tu Fe se <b>renueva automáticamente</b>${fecha ? ` el <b>${fecha}</b>` : " en los próximos días"}, con el mismo precio, salvo que lo canceles antes.</p>` +
+    `<p style="color:#4a3728;line-height:1.6;">Si quieres seguir, no tienes que hacer nada. Si prefieres cancelar, puedes hacerlo en cualquier momento desde donde lo compraste: <b>Google Play</b> (Pagos y suscripciones), <b>App Store</b> (Suscripciones) o <b>PayPal</b> (Pagos automáticos). Tu acceso sigue activo hasta el final del período ya pagado y tu progreso y tus RV se conservan.</p>` +
+    buttonHtml(SITE_URL + "/", "Entrar a mi cuenta") +
+    `<p style="font-size:.85rem;color:#7a6252;">Gracias por caminar este proceso con nosotros, un día a la vez 💛</p>`
+  );
+  return sendEmail({ to, subject, html });
+}
+
 module.exports = {
   isEmailConfigured,
   verificationUrl,
+  unsubscribeToken,
+  verifyUnsubscribeToken,
+  unsubscribeUrl,
+  sendRenewalReminderEmail,
   sendEmail,
   sendVerificationEmail,
   sendWelcomeEmail,

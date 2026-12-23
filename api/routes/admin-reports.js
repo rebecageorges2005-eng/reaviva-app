@@ -37,7 +37,7 @@ const express = require("express");
 const db = require("../db");
 const { ah } = db;
 const { requireAdmin } = require("./admin");
-const { sendEmail } = require("../email");
+const { sendEmail, unsubscribeUrl } = require("../email");
 const { buildActivityPdf, fmtFechaAbs } = require("../report-pdf");
 const { upcomingTemplates, sendAdminReminders } = require("../admin-reminders");
 
@@ -598,8 +598,14 @@ router.post("/message-templates/remind", requireAdmin, ah(async (req, res) => {
 /* ---------- correo masivo ---------- */
 
 /* Resuelve los destinatarios según el modo elegido.
- * mode: 'all' | 'country' | 'selected'. Siempre excluye al admin y a
- * los baneados, y solo incluye correos con formato válido. */
+ * mode: 'all' | 'country' | 'selected'. Siempre excluye al admin, a
+ * los baneados y a las cuentas eliminadas, y solo incluye correos con
+ * formato válido.
+ * LEGAL (23 dic 2026): el masivo es correo de saludo/marketing, así
+ * que SOLO va a quien dio consentimiento separado (marketing_opt_in)
+ * y no se dio de baja (email_unsubscribed_at). Los usuarios antiguos
+ * sin opt-in quedan fuera hasta que lo activen en su perfil. */
+const MARKETING_WHERE = "marketing_opt_in = 1 AND email_unsubscribed_at IS NULL AND deleted_at IS NULL";
 async function resolveRecipients(mode, country, userIds) {
   let rows;
   if (mode === "selected") {
@@ -607,15 +613,15 @@ async function resolveRecipients(mode, country, userIds) {
     if (!ids.length) return { users: [], total: 0, excluidos: 0 };
     const ph = ids.map(() => "?").join(",");
     rows = await db.all(
-      `SELECT id, name, email, country FROM users WHERE id IN (${ph}) AND is_admin != 1 AND banned != 1`
+      `SELECT id, name, email, country FROM users WHERE id IN (${ph}) AND is_admin != 1 AND banned != 1 AND ${MARKETING_WHERE}`
     , ...ids);
   } else if (mode === "country") {
     const want = normalizeCountry(country);
     if (!want) return { users: [], total: 0, excluidos: 0 };
-    rows = await db.all("SELECT id, name, email, country FROM users WHERE is_admin != 1 AND banned != 1 AND country IS NOT NULL");
+    rows = await db.all(`SELECT id, name, email, country FROM users WHERE is_admin != 1 AND banned != 1 AND country IS NOT NULL AND ${MARKETING_WHERE}`);
     rows = rows.filter((r) => normalizeCountry(r.country) === want);
   } else {
-    rows = await db.all("SELECT id, name, email, country FROM users WHERE is_admin != 1 AND banned != 1");
+    rows = await db.all(`SELECT id, name, email, country FROM users WHERE is_admin != 1 AND banned != 1 AND ${MARKETING_WHERE}`);
   }
   const excluidos = (await db.get("SELECT COUNT(*) AS n FROM users WHERE banned = 1 AND is_admin != 1")).n || 0;
   const users = rows.filter((r) => r.email && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(r.email)));
@@ -626,8 +632,10 @@ function resolveContent(body) {
   return { templateId: body?.templateId != null ? Number(body.templateId) : null, subject: body?.subject, bodyText: body?.body };
 }
 
-/* Cuerpo del correo masivo (HTML cálido, marca Reaviva). */
-function bulkEmailHtml(bodyText) {
+/* Cuerpo del correo masivo (HTML cálido, marca Reaviva).
+ * unsubUrl: enlace de baja firmado del destinatario (obligatorio en
+ * envíos reales; en la vista previa del panel puede ir sin él). */
+function bulkEmailHtml(bodyText, unsubUrl) {
   const safe = String(bodyText || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const paras = safe.split(/\n\s*\n/).map((p) =>
     `<p style="color:#4a3728;line-height:1.65;margin:0 0 14px">${p.replace(/\n/g, "<br>")}</p>`).join("");
@@ -645,6 +653,10 @@ function bulkEmailHtml(bodyText) {
     `</div>` +
     `<p style="text-align:center;font-size:.75rem;color:#7a6252;margin-top:20px;">` +
     `Reaviva tu Fe — tu proceso de sanación, un día a la vez 💛</p>` +
+    (unsubUrl
+      ? `<p style="text-align:center;font-size:.75rem;color:#7a6252;">Recibes este correo porque aceptaste los correos de saludo de Reaviva tu Fe. ` +
+        `<a href="${unsubUrl}" style="color:#7a6252;text-decoration:underline;">Darme de baja</a></p>`
+      : "") +
     `</div></body></html>`
   );
 }
@@ -711,11 +723,19 @@ router.post("/bulk-email/send", requireAdmin, ah(async (req, res) => {
   if (subject.length > 200 || bodyText.length > 8000)
     return res.status(400).json({ error: "Asunto o mensaje demasiado largo" });
 
-  const html = bulkEmailHtml(bodyText);
   let sent = 0, failed = 0;
   for (const u of users) {
     try {
-      const r = await emailSender({ to: u.email, subject, html });
+      // HTML y cabeceras por destinatario: enlace de baja firmado +
+      // List-Unsubscribe one-click (Gmail/Yahoo lo exigen al masivo).
+      const unsub = unsubscribeUrl(u.id, u.email);
+      const r = await emailSender({
+        to: u.email, subject, html: bulkEmailHtml(bodyText, unsub),
+        headers: {
+          "List-Unsubscribe": `<${unsub}>`,
+          "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",
+        },
+      });
       if (r && r.sent) sent++;
       else failed++;
     } catch (e) {
@@ -751,6 +771,50 @@ router.get("/bulk-email/log", requireAdmin, ah(async (req, res) => {
       fecha: fmtFechaAbs(r.created_at),
     })),
   });
+}));
+
+/* ---------- cancelaciones + mensajes de regreso (Georges, 23 dic 2026) ---------- */
+
+/* GET /api/admin/cancellations → quiénes cancelaron (usuario, correo,
+ * fecha, plan, origen, motivo, estado) y cuántos correos de regreso
+ * van enviados a cada uno, con el último envío. */
+router.get("/cancellations", requireAdmin, ah(async (req, res) => {
+  const rows = await db.all(
+    `SELECT c.id, c.user_id, c.email, c.name, c.plan_type, c.source, c.reason,
+            c.status, c.effective_until, c.winback_until, c.winback_stopped_at,
+            c.winback_stop_reason, c.created_at,
+            u.subscribed, u.deleted_at, u.email_unsubscribed_at,
+            (SELECT COUNT(*) FROM winback_email_log w WHERE w.cancellation_id = c.id AND w.status = 'sent') AS winback_sent,
+            (SELECT MAX(w.sent_at) FROM winback_email_log w WHERE w.cancellation_id = c.id AND w.status = 'sent') AS winback_last
+     FROM subscription_cancellations c
+     LEFT JOIN users u ON u.id = c.user_id
+     ORDER BY c.id DESC LIMIT 200`);
+  res.json({
+    cancelaciones: rows.map((r) => ({
+      id: r.id,
+      usuario: r.name || "—",
+      correo: r.email,
+      fecha: fmtFechaAbs(r.created_at),
+      plan: r.plan_type || "—",
+      origen: r.source,
+      motivo: r.reason || "—",
+      estado: r.status,
+      accesoHasta: r.effective_until || null,
+      regresoHasta: r.winback_until ? fmtFechaAbs(r.winback_until) : null,
+      regresoDetenido: r.winback_stopped_at ? (r.winback_stop_reason || "detenido") : null,
+      correosRegreso: Number(r.winback_sent || 0),
+      ultimoCorreoRegreso: r.winback_last ? fmtFechaAbs(r.winback_last) : null,
+      volvio: r.subscribed === 1 && r.status === "cancelled",
+    })),
+  });
+}));
+
+/* POST /api/admin/winback/run → dispara ahora el envío de mensajes de
+ * regreso que toquen (normalmente lo hace el cron diario existente). */
+router.post("/winback/run", requireAdmin, ah(async (req, res) => {
+  const { sendWinbackEmails } = require("../winback");
+  const summary = await sendWinbackEmails({ dryRun: req.body?.dryRun === true });
+  res.json({ ok: true, ...summary });
 }));
 
 module.exports = { router, setEmailSender, bulkEmailHtml };

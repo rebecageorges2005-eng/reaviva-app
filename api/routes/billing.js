@@ -319,8 +319,36 @@ async function webhookHandler(req, res) {
         const grace = type === "BILLING.SUBSCRIPTION.PAYMENT.FAILED"
           ? ", grace_until = datetime('now', '+48 hours')" : "";
         await db.run(`UPDATE paypal_subscriptions SET status = ?, updated_at = datetime('now')${grace} WHERE email = ?`, status, targetEmail);
-        if (status === "CANCELLED")
-          await db.run("UPDATE users SET subscribed = 0, plan_type = NULL WHERE email = ?", targetEmail);
+        if (status === "CANCELLED") {
+          // Acceso hasta el fin del período ya pagado: se guarda el
+          // vencimiento y billingAccess bloquea al pasar esa fecha.
+          // Sin fecha conocida, se corta de inmediato (comportamiento previo).
+          const subRow = await db.get("SELECT next_billing_date FROM paypal_subscriptions WHERE email = ?", targetEmail);
+          const until = subRow && subRow.next_billing_date ? String(subRow.next_billing_date).slice(0, 10) : null;
+          if (until && until > new Date().toISOString().slice(0, 10)) {
+            await db.run("UPDATE users SET plan_expires_at = ? WHERE email = ?", until, targetEmail);
+          } else {
+            await db.run("UPDATE users SET subscribed = 0, plan_type = NULL WHERE email = ?", targetEmail);
+          }
+          // Registro para el panel + mensajes de regreso, si la
+          // cancelación vino de PayPal y no de nuestro botón (que ya
+          // la registró): solo si no hay una reciente del mismo usuario.
+          try {
+            const u = await db.get("SELECT id, name, plan_type FROM users WHERE email = ?", targetEmail);
+            if (u) {
+              const recent = await db.get(
+                `SELECT id FROM subscription_cancellations
+                 WHERE user_id = ? AND source = 'paypal' AND created_at > datetime('now', '-7 days') LIMIT 1`, u.id);
+              if (!recent) {
+                await db.run(
+                  `INSERT INTO subscription_cancellations
+                     (user_id, email, name, plan_type, source, reason, status, effective_until, winback_until)
+                   VALUES (?, ?, ?, ?, 'paypal', 'Cancelada desde PayPal', 'cancelled', ?, datetime('now', '+90 days'))`,
+                  u.id, targetEmail, u.name || null, u.plan_type || null, until);
+              }
+            }
+          } catch (e) { console.error("[paypal] registro de cancelación:", e.message); }
+        }
         console.log(`[paypal] ${targetEmail} → ${type}${grace ? " (gracia 48h)" : ""}`);
         if (type === "BILLING.SUBSCRIPTION.PAYMENT.FAILED" && (!prev || prev.status !== "PAST_DUE")) {
           try {
@@ -410,6 +438,38 @@ function paypalOrdersConfigured() {
   return !isPlaceholder(PAYPAL_CLIENT_ID) && !isPlaceholder(PAYPAL_CLIENT_SECRET);
 }
 
+/* Cancela DE VERDAD la suscripción PayPal del correo vía API
+ * (POST /v1/billing/subscriptions/{id}/cancel). Devuelve
+ * { ok, subscriptionId, nextBillingDate } o { ok:false, reason }.
+ * No toca users.subscribed: el acceso sigue hasta el fin del período
+ * pagado (next_billing_date); el webhook CANCELLED ajusta el estado. */
+async function cancelPaypalSubscription(email, reason) {
+  if (!paypalConfigured()) return { ok: false, reason: "paypal_no_configurado" };
+  const row = await db.get(
+    "SELECT subscription_id, status, next_billing_date FROM paypal_subscriptions WHERE email = ?",
+    String(email || "").toLowerCase());
+  if (!row || !row.subscription_id) return { ok: false, reason: "sin_suscripcion_paypal" };
+  if (row.status === "CANCELLED")
+    return { ok: true, already: true, subscriptionId: row.subscription_id, nextBillingDate: row.next_billing_date || null };
+  try {
+    const r = await paypalFetch(`/v1/billing/subscriptions/${encodeURIComponent(row.subscription_id)}/cancel`, {
+      method: "POST",
+      body: JSON.stringify({ reason: String(reason || "Cancelada por el usuario desde Reaviva tu Fe").slice(0, 128) }),
+    });
+    if (r.status === 204 || r.ok) {
+      await db.run("UPDATE paypal_subscriptions SET status = 'CANCELLED', updated_at = datetime('now') WHERE email = ?",
+        String(email).toLowerCase());
+      return { ok: true, subscriptionId: row.subscription_id, nextBillingDate: row.next_billing_date || null };
+    }
+    const t = await r.text().catch(() => "");
+    console.error("[paypal] cancel subscription falló:", r.status, t.slice(0, 300));
+    return { ok: false, reason: "paypal_http_" + r.status };
+  } catch (e) {
+    console.error("[paypal] cancel subscription error:", e.message);
+    return { ok: false, reason: e.message };
+  }
+}
+
 module.exports = {
   router,
   webhookHandler,
@@ -417,6 +477,7 @@ module.exports = {
   paypalOrdersConfigured,
   paypalToken,
   paypalFetch,
+  cancelPaypalSubscription,
   PAYPAL_API,
   APP_URL,
 };
