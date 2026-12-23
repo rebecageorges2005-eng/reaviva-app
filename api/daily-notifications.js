@@ -50,7 +50,7 @@ const fs = require("fs");
 const path = require("path");
 
 const db = require("./db");
-const { sendDailyProgressEmail } = require("./email");
+const { sendDailyProgressEmail, sendRenewalReminderEmail } = require("./email");
 
 const TZ = "America/La_Paz";
 const SITE_URL = (process.env.SITE_URL || "https://www.reavivaapp.com").replace(/\/$/, "");
@@ -296,6 +296,79 @@ async function generateDailyNotifications(opts = {}) {
       else summary.failures.push({ userId: user.id, reason: "email:" + (sent ? sent.reason : "desconocido") });
     } catch (e) {
       summary.failures.push({ userId: user.id, reason: e.message });
+    }
+  }
+  /* Aviso previo de renovación ANUAL (legal, 23 dic 2026): correo una
+   * sola vez por vencimiento cuando plan_expires_at está a ≤7 días.
+   * Cubre planes con vencimiento guardado (Google Play y manuales);
+   * PayPal no guarda la próxima fecha de cobro en la base, así que
+   * esos anuales quedan documentados como pendiente en el despliegue. */
+  summary.renewalReminders = 0;
+  if (!opts.dryRun) {
+    try {
+      const annuals = await db.all(
+        `SELECT id, email, name, plan_expires_at FROM users
+         WHERE subscribed = 1 AND is_admin != 1 AND banned != 1
+           AND deleted_at IS NULL AND email_verified = 1
+           AND plan_type IN ('annual', 'yearly', 'anual')
+           AND plan_expires_at IS NOT NULL
+           AND plan_expires_at > datetime('now')
+           AND plan_expires_at <= datetime('now', '+7 days')
+           AND (renewal_reminder_sent_for IS NULL OR renewal_reminder_sent_for != plan_expires_at)`);
+      for (const u of annuals) {
+        try {
+          const sent = await sendRenewalReminderEmail({
+            to: u.email, name: u.name, expiresAt: u.plan_expires_at,
+          });
+          if (sent && sent.sent) {
+            await db.run("UPDATE users SET renewal_reminder_sent_for = ? WHERE id = ?",
+              u.plan_expires_at, u.id);
+            summary.renewalReminders++;
+          }
+        } catch (e) {
+          summary.failures.push({ userId: u.id, reason: "renewal: " + e.message });
+        }
+      }
+    } catch (e) {
+      summary.failures.push({ userId: null, reason: "renewal: " + e.message });
+    }
+    /* Aviso anual PayPal: la próxima fecha de cobro vive en
+     * paypal_subscriptions.next_billing_date (no en users). */
+    try {
+      const paypalAnnuals = await db.all(
+        `SELECT u.id, u.email, u.name, p.next_billing_date
+         FROM paypal_subscriptions p JOIN users u ON LOWER(u.email) = LOWER(p.email)
+         WHERE p.status = 'ACTIVE' AND u.subscribed = 1 AND u.is_admin != 1
+           AND u.deleted_at IS NULL AND u.email_verified = 1
+           AND u.plan_type IN ('annual', 'yearly', 'anual')
+           AND p.next_billing_date IS NOT NULL
+           AND date(p.next_billing_date) > date('now')
+           AND date(p.next_billing_date) <= date('now', '+7 days')
+           AND (u.renewal_reminder_sent_for IS NULL OR u.renewal_reminder_sent_for != p.next_billing_date)`);
+      for (const u of paypalAnnuals) {
+        try {
+          const sent = await sendRenewalReminderEmail({
+            to: u.email, name: u.name, expiresAt: u.next_billing_date,
+          });
+          if (sent && sent.sent) {
+            await db.run("UPDATE users SET renewal_reminder_sent_for = ? WHERE id = ?",
+              u.next_billing_date, u.id);
+            summary.renewalReminders++;
+          }
+        } catch (e) {
+          summary.failures.push({ userId: u.id, reason: "renewal-paypal: " + e.message });
+        }
+      }
+    } catch (e) {
+      summary.failures.push({ userId: null, reason: "renewal-paypal: " + e.message });
+    }
+    /* Mensajes de regreso a quienes cancelaron (cada 48h, 90 días).
+     * Este mismo cron diario los dispara: en la práctica cada 48-72h. */
+    try {
+      const { sendWinbackEmails } = require("./winback");
+      summary.winback = await sendWinbackEmails();
+    } catch (e) {
+      summary.failures.push({ userId: null, reason: "winback: " + e.message });
     }
   }
   return summary;

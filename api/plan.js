@@ -108,6 +108,22 @@ function trialEnded(user) {
 async function billingAccess(user) {
   if (!user || user.is_admin === 1 || user.subscribed !== 1)
     return { blocked: false, reason: null, graceUntil: null };
+  // Período pagado vencido (cancelación con acceso hasta fin de período
+  // o plan manual vencido): bloquea, salvo suscripción PayPal ACTIVE
+  // (renovación en curso, la fecha se actualiza con el webhook).
+  if (user.plan_expires_at) {
+    const exp = new Date(String(user.plan_expires_at).replace(" ", "T") + "Z").getTime();
+    if (!isNaN(exp) && Date.now() > exp + 24 * 60 * 60 * 1000) {
+      let paypalActive = false;
+      try {
+        const s = await db.get("SELECT status FROM paypal_subscriptions WHERE email = ?",
+          String(user.email || "").toLowerCase());
+        paypalActive = !!(s && s.status === "ACTIVE");
+      } catch (e) { /* sin dato: se trata como vencido */ }
+      if (!paypalActive)
+        return { blocked: true, reason: "expired", graceUntil: null };
+    }
+  }
   let sub = null;
   try {
     sub = await db.get(

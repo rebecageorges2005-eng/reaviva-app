@@ -1247,6 +1247,78 @@ async function migrate() {
   } catch (e) {
     console.error("[db] migración user_blocks / eliminación de cuenta:", e.message);
   }
+
+  /* Migración: cumplimiento legal (23 dic 2026, auditoría legal).
+   * - terms_accepted_at / terms_version: quién aceptó qué versión de
+   *   términos+privacidad y cuándo (casilla obligatoria en registro).
+   * - marketing_opt_in (+_at): consentimiento SEPARADO y opcional para
+   *   correos de saludo/marketing (masivo admin). Default 0: los
+   *   usuarios existentes NO quedan suscritos por defecto.
+   * - email_unsubscribed_at: baja de correos masivos (enlace firmado
+   *   en cada envío); se respeta en envíos futuros.
+   * - renewal_reminder_sent_for: fecha de vencimiento anual ya avisada
+   *   (evita repetir el aviso de renovación). */
+  try {
+    const colsL = await tableCols("users");
+    for (const [col, def] of [
+      ["terms_accepted_at", "TEXT"],
+      ["terms_version", "TEXT"],
+      ["marketing_opt_in", "INTEGER NOT NULL DEFAULT 0"],
+      ["marketing_opt_in_at", "TEXT"],
+      ["email_unsubscribed_at", "TEXT"],
+      ["renewal_reminder_sent_for", "TEXT"],
+    ]) {
+      if (!colsL.includes(col)) {
+        await db.exec(`ALTER TABLE users ADD COLUMN ${col} ${def}`);
+        console.log(`[db] migración: columna users.${col} agregada`);
+      }
+    }
+    console.log("[db] migración: columnas legales listas");
+  } catch (e) {
+    console.error("[db] migración legal:", e.message);
+  }
+
+  /* Migración: cancelaciones + mensajes de regreso (pedido de Georges,
+   * 23 dic 2026). Cada cancelación queda registrada (usuario, correo,
+   * fecha, plan, origen, motivo) para verla en el panel admin, y cada
+   * correo de regreso enviado (cada 48h por 90 días) en su log. */
+  try {
+    await db.exec(`
+      CREATE TABLE IF NOT EXISTS subscription_cancellations (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL,
+        email TEXT NOT NULL,
+        name TEXT,
+        plan_type TEXT,
+        source TEXT NOT NULL,
+        reason TEXT,
+        status TEXT NOT NULL DEFAULT 'cancelled',
+        effective_until TEXT,
+        winback_until TEXT,
+        winback_stopped_at TEXT,
+        winback_stop_reason TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS idx_cancellations_user ON subscription_cancellations(user_id);
+      CREATE INDEX IF NOT EXISTS idx_cancellations_created ON subscription_cancellations(created_at);
+      CREATE TABLE IF NOT EXISTS winback_email_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        cancellation_id INTEGER NOT NULL,
+        user_id INTEGER NOT NULL,
+        email TEXT NOT NULL,
+        message_index INTEGER NOT NULL,
+        subject TEXT NOT NULL,
+        status TEXT NOT NULL DEFAULT 'sent',
+        sent_at TEXT NOT NULL DEFAULT (datetime('now')),
+        FOREIGN KEY (cancellation_id) REFERENCES subscription_cancellations(id) ON DELETE CASCADE
+      );
+      CREATE INDEX IF NOT EXISTS idx_winback_cancellation ON winback_email_log(cancellation_id);
+    `);
+    console.log("[db] migración: tablas de cancelaciones y regreso listas");
+  } catch (e) {
+    console.error("[db] migración cancelaciones:", e.message);
+  }
 }
 
 /* ready: se resuelve cuando las migraciones terminan. server.js la espera

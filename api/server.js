@@ -255,7 +255,13 @@ app.get("*", (req, res, next) => {
   if (req.path.startsWith("/api/")) return next();
   // URL secreta de admin: sirve la página de login dedicada
   if (req.path === "/admin/ingzoe") return res.sendFile(path.join(FRONTEND_DIR, "admin.html"));
-  if (req.path === "/admin/panel") return res.sendFile(path.join(FRONTEND_DIR, "panel.html"));
+  // Panel admin: dirección pedida por Georges (23 dic 2026)
+  // /admin/panel/Lakay (insensible a mayúsculas). La antigua
+  // /admin/panel redirige a la nueva para no romper enlaces guardados.
+  if (/^\/admin\/panel\/lakay\/?$/i.test(req.path))
+    return res.sendFile(path.join(FRONTEND_DIR, "panel.html"));
+  if (/^\/admin\/panel\/?$/i.test(req.path))
+    return res.redirect(302, "/admin/panel/Lakay");
   // Páginas públicas sin extensión: sirven su .html en vez del fallback SPA
   // (sin esto /privacidad, /contacto y /terminos devolvían index.html).
   if (req.path === "/privacidad" || req.path === "/privacidad/")
