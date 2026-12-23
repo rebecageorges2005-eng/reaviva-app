@@ -40,6 +40,10 @@ const { requireAdmin } = require("./admin");
 const { sendEmail, unsubscribeUrl } = require("../email");
 const { buildActivityPdf, fmtFechaAbs } = require("../report-pdf");
 const { upcomingTemplates, sendAdminReminders } = require("../admin-reminders");
+const {
+  isValidMonthKey, prevMonthKey, collectMonthly, buildMonthlyPdf,
+  sendMonthlyReport, ADMIN_EMAIL,
+} = require("../admin-pdf-reports");
 
 const router = express.Router();
 
@@ -815,6 +819,74 @@ router.post("/winback/run", requireAdmin, ah(async (req, res) => {
   const { sendWinbackEmails } = require("../winback");
   const summary = await sendWinbackEmails({ dryRun: req.body?.dryRun === true });
   res.json({ ok: true, ...summary });
+}));
+
+
+/* ---------- PDF mensual automático + historial (Georges, 23 dic 2026) ---------- */
+
+/* GET /api/admin/reports/monthly?month=YYYY-MM → resumen del mes (JSON). */
+router.get("/reports/monthly", requireAdmin, ah(async (req, res) => {
+  const month = String(req.query.month || prevMonthKey());
+  if (!isValidMonthKey(month)) return res.status(400).json({ error: "Mes inválido (YYYY-MM)" });
+  const d = await collectMonthly(month);
+  res.json({
+    month, label: d.label, totalUsuarios: d.totalUsuarios, conPlan: d.conPlan,
+    nuevos: d.nuevos.length, pagaron: d.pagaron,
+    ingreso: Math.round(d.ingreso * 100) / 100,
+    cancelaciones: d.cancelaciones.length, ipsBloqueadas: d.ipsBloq.length,
+    porPais: d.porPais, porPlataforma: d.porPlataforma,
+  });
+}));
+
+/* GET /api/admin/reports/monthly.pdf?month=YYYY-MM → descarga el PDF. */
+router.get("/reports/monthly.pdf", requireAdmin, ah(async (req, res) => {
+  const month = String(req.query.month || prevMonthKey());
+  if (!isValidMonthKey(month)) return res.status(400).json({ error: "Mes inválido (YYYY-MM)" });
+  const { buf, filename } = await buildMonthlyPdf(month);
+  res.set("Content-Type", "application/pdf");
+  res.set("Content-Disposition", `attachment; filename="${filename}"`);
+  res.send(buf);
+}));
+
+/* POST /api/admin/reports/monthly/send { month } → genera y envía AHORA
+ * el PDF mensual a Georges (botón manual del panel). */
+router.post("/reports/monthly/send", requireAdmin, ah(async (req, res) => {
+  const month = String(req.body?.month || prevMonthKey());
+  if (!isValidMonthKey(month)) return res.status(400).json({ error: "Mes inválido (YYYY-MM)" });
+  const r = await sendMonthlyReport({ monthKey: month, source: "manual", sender: emailSender });
+  res.json({ ok: !!r.sent, ...r, recipient: ADMIN_EMAIL });
+}));
+
+/* GET /api/admin/reports/pdf-history → historial de PDF automáticos
+ * (mensuales y previos a borrado) con su estado de envío. */
+router.get("/reports/pdf-history", requireAdmin, ah(async (req, res) => {
+  const rows = await db.all(
+    `SELECT id, kind, period_key, title, filename, recipient, email_status,
+            email_detail, pdf_bytes, summary_json, created_at, sent_at
+     FROM admin_pdf_reports ORDER BY id DESC LIMIT 100`);
+  res.json({
+    reportes: rows.map((r) => ({
+      id: r.id, tipo: r.kind, periodo: r.period_key, titulo: r.title,
+      archivo: r.filename, destinatario: r.recipient,
+      estado: r.email_status, detalle: r.email_detail,
+      bytes: r.pdf_bytes,
+      resumen: (() => { try { return JSON.parse(r.summary_json || "{}"); } catch (e) { return {}; } })(),
+      generado: fmtFechaAbs(r.created_at),
+      enviado: r.sent_at ? fmtFechaAbs(r.sent_at) : null,
+    })),
+  });
+}));
+
+/* GET /api/admin/reports/pdf-history/:id.pdf → descarga la copia guardada. */
+router.get("/reports/pdf-history/:id.pdf", requireAdmin, ah(async (req, res) => {
+  const id = Number(req.params.id);
+  if (!id) return res.status(400).json({ error: "ID inválido" });
+  const row = await db.get(
+    "SELECT filename, pdf_base64 FROM admin_pdf_reports WHERE id = ?", id);
+  if (!row) return res.status(404).json({ error: "Reporte no encontrado" });
+  res.set("Content-Type", "application/pdf");
+  res.set("Content-Disposition", `attachment; filename="${row.filename}"`);
+  res.send(Buffer.from(row.pdf_base64, "base64"));
 }));
 
 module.exports = { router, setEmailSender, bulkEmailHtml };

@@ -22,6 +22,7 @@ const db = require("../db");
 const { ah } = db;
 const { requireAuth } = require("./auth");
 const { sendPaymentFailedEmail } = require("../email");
+const { logSecurityEvent } = require("../admin-pdf-reports");
 
 const router = express.Router();
 
@@ -229,6 +230,7 @@ async function webhookHandler(req, res) {
       const ok = await verifySignature(req, event);
       if (!ok) {
         console.error("[paypal] webhook: firma inválida");
+        logSecurityEvent("webhook_rechazado", { detail: "PayPal: firma inválida" });
         return res.status(400).send("Firma inválida");
       }
     } catch (e) {
@@ -239,6 +241,7 @@ async function webhookHandler(req, res) {
     // Fail-closed: sin PAYPAL_WEBHOOK_ID no se acepta ningún evento.
     // (Antes se procesaban sin verificar: un POST falso activaba el plan.)
     console.error("[paypal] webhook rechazado: falta PAYPAL_WEBHOOK_ID en el servidor");
+    logSecurityEvent("webhook_rechazado", { detail: "PayPal: falta PAYPAL_WEBHOOK_ID" });
     return res.status(503).send("Webhook no configurado");
   }
 
