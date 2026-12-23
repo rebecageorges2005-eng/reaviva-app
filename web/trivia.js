@@ -5,7 +5,9 @@
  * corazón, lo que queda va al saldo (una vez por ciclo). En 0 corazones
  * no hay regalía: para jugar hay que recargar con 30 RV (automático al
  * intentar jugar teniendo saldo) o esperar la renovación gratis de 48h
- * (solo si el saldo es >= 30 RV); si no, hay que comprar RV.
+ * (solo si el saldo es >= 30 RV); si no, hay que comprar RV. En los
+ * 7 días de prueba (Georges, 23 dic 2026) los corazones vuelven solos
+ * y gratis a las 24h de agotarse, sin exigir saldo (trialRenewal).
  * Las respuestas correctas viven solo en el servidor: cada respuesta
  * se valida con POST /api/trivia/answer y el puntaje final se registra
  * con POST /api/trivia/finish.
@@ -18,8 +20,19 @@
 const T = {
   questions: [], idx: 0, rvLeft: 30, rvLeftToday: 30, score: 0,
   picked: -1, answers: [], best: 0, streak: 0, rvEarnedToday: 0,
-  rvBalance: 0, renewsAt: null, loading: false,
+  rvBalance: 0, renewsAt: null, trialRenewal: false, inTrial: false, loading: false,
 };
+
+/* Cuenta regresiva legible hasta la reactivación: «vuelve en 5 h 20 min». */
+function triviaRenewCountdown(){
+  if(!T.renewsAt) return "";
+  const ms = new Date(T.renewsAt).getTime() - Date.now();
+  if(isNaN(ms)) return "";
+  if(ms <= 0) return "ya casi vuelven";
+  const h = Math.floor(ms / 3600000);
+  const m = Math.floor((ms % 3600000) / 60000);
+  return h > 0 ? ("vuelven en " + h + " h " + m + " min") : ("vuelven en " + m + " min");
+}
 
 /* Fecha legible para la renovación de corazones. */
 function triviaRenewText(){
@@ -137,6 +150,7 @@ async function renderTrivia(){
     T.rvLeftToday = (typeof d.rvLeftToday === "number") ? d.rvLeftToday : 30;
     T.rvBalance = d.rvBalance || 0;
     T.renewsAt = d.renewsAt || null;
+    T.trialRenewal = !!d.trialRenewal; T.inTrial = !!d.inTrial;
     triviaHome();
   }catch(e){
     root.innerHTML = '<div class="tq">' + triviaHead() + '<div class="tq-body tq-center"><p>😔 ' + esc(e.message) + '</p><button class="tq-btn" onclick="renderTrivia()">Reintentar</button></div></div>';
@@ -154,9 +168,14 @@ function triviaHome(){
   let action = "";
   if(!noHearts){
     action = '<button class="tq-btn" onclick="triviaStart()">▶ Jugar</button>';
+  }else if(T.trialRenewal){
+    // Prueba gratuita (Georges, 23 dic 2026): los corazones vuelven
+    // solos y gratis a las 24h de agotarse, sin gastar RV.
+    action = '<p style="margin:12px 0">💔 Usaste todos tus intentos. Como estás en tus <b>7 días de prueba</b>, tus corazones <b>' + esc(triviaRenewCountdown()) + '</b> gratis (el ' + esc(triviaRenewText()) + ').</p>' +
+      (canRecharge ? '<button class="tq-btn" onclick="triviaStart()">▶ Jugar ahora (recarga 30 RV)</button>' : '');
   }else if(canRecharge){
     action = '<p style="margin:12px 0">💔 Tus corazones están en 0. Al jugar se recargan automáticamente con <b>30 RV</b> de tu saldo.</p>' +
-      (T.renewsAt ? '<p class="tq-muted">O espera gratis hasta el ' + esc(triviaRenewText()) + '.</p>' : '') +
+      (T.renewsAt ? '<p class="tq-muted">O espera gratis hasta el ' + esc(triviaRenewText()) + ' (' + esc(triviaRenewCountdown()) + ').</p>' : '') +
       '<button class="tq-btn" onclick="triviaStart()">▶ Jugar (recarga 30 RV)</button>';
   }else{
     action = '<p style="margin:12px 0">💔 Tus corazones están en 0 y no tienes suficientes RV (mínimo 30 RV).</p>' +
@@ -191,6 +210,8 @@ async function triviaStart(){
       const d = await r.json();
       if(!r.ok || !d.hearts){
         T.rvBalance = (d && d.rvBalance) || T.rvBalance;
+        if(d && d.renewsAt) T.renewsAt = d.renewsAt;
+        if(d) T.trialRenewal = !!d.trialRenewal;
         triviaHome();
         toast("😔 " + ((d && d.error) || "No se pudo recargar."));
         return;
@@ -360,6 +381,7 @@ async function triviaFinish(){
   if(typeof d.rvLeftToday === "number") T.rvLeftToday = d.rvLeftToday;
   if(typeof d.rvBalance === "number") T.rvBalance = d.rvBalance;
   T.renewsAt = d.renewsAt || null;
+  T.trialRenewal = !!d.trialRenewal; T.inTrial = !!d.inTrial;
   if(d.rvEarned > 0){ T.rvEarnedToday = (T.rvEarnedToday || 0) + d.rvEarned; try{ if(typeof loadRVBalance === "function") loadRVBalance().catch(function(){}); }catch(e){} }
   const byId = {};
   T.questions.forEach(function(q){ byId[q.id] = q; });
@@ -384,7 +406,9 @@ async function triviaFinish(){
       (d.rvEarned > 0
         ? '<p style="font-size:1.3rem;margin:8px 0">💎 <b>+' + d.rvEarned + ' RV</b> a tu saldo</p>'
         : (T.rvLeftToday <= 0
-          ? '<p class="tq-muted">💔 Tus corazones quedaron en 0 — sin regalía. Recarga con 30 RV o espera 48 horas.</p>'
+          ? (T.trialRenewal
+            ? '<p class="tq-muted">💔 Usaste todos tus intentos — sin regalía esta vez. En tus 7 días de prueba tus corazones <b>' + esc(triviaRenewCountdown()) + '</b> gratis.</p>'
+            : '<p class="tq-muted">💔 Tus corazones quedaron en 0 — sin regalía. Recarga con 30 RV o espera 48 horas.</p>')
           : '<p class="tq-muted">Sin RV esta vez — el premio es una vez por ciclo.</p>')) +
       '<p class="tq-muted">' + d.correct + ' de ' + d.total + ' correctas · Mejor: ' + d.best + ' · 🔥 Racha: ' + d.streak + (d.streak === 1 ? ' día' : ' días') + '</p>' +
       '<button class="tq-btn" onclick="triviaAgain()">🔄 Jugar de nuevo</button>' +

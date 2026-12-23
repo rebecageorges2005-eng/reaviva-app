@@ -2510,6 +2510,8 @@ function renderPerfil(){
       <h3 style="margin:0 0 10px;font-size:1.05rem">Mi suscripción y mis datos</h3>
       <div id="perfil-suscripcion"><p style="text-align:center;color:var(--cocoa-soft);font-size:.9rem">Cargando tu suscripción…</p></div>
       <button class="btn btn-ghost btn-block" onclick="exportMyData()" style="margin-top:10px">⬇️ Exportar mis datos (JSON)</button>
+      <button id="notif-btn" class="btn btn-ghost btn-block" onclick="enableBrowserNotifications()" style="margin-top:10px">${notifBtnLabel()}</button>
+      <p style="text-align:center;font-size:.8rem;color:var(--cocoa-soft);margin-top:6px">Te avisamos si llega un mensaje privado o hay actividad en la comunidad.</p>
       <label style="display:flex;gap:8px;align-items:flex-start;font-size:.88rem;text-align:left;margin:12px 0 0">
         <input type="checkbox" id="perfil-marketing" ${u.marketingOptIn ? "checked" : ""} onchange="toggleMarketingConsent(this)" style="margin-top:3px;width:18px;height:18px;accent-color:var(--terra)">
         <span>Quiero recibir correos de saludo en fechas especiales. Puedes desactivarlo cuando quieras.</span>
@@ -3665,7 +3667,12 @@ function updateGroupBadge(){
     if(wb){ wb.style.display = groupUnread > 0 ? "" : "none"; wb.textContent = txt; }
   }
 }
-function markGroupRead(){ groupUnread = 0; saveGroupUnread(); updateGroupBadge(); }
+function markGroupRead(){
+  groupUnread = 0; saveGroupUnread(); updateGroupBadge();
+  // Servidor: la insignia de Comunidad coincide en todos los dispositivos.
+  try{ fetch("/api/notifications/community/read", { method: "POST", headers: authHeaders() }).catch(()=>{}); }catch(e){}
+  if(typeof prevBadgeCounts !== "undefined") prevBadgeCounts.community = 0;
+}
 function groupChatVisible(){
   if(document.hidden) return false;
   const active = document.querySelector(".tab.active");
@@ -4802,18 +4809,77 @@ async function refreshDmWindows(){
  * 2) las ventanitas abiertas.
  * (Esta función faltaba: sus llamadas lanzaban "is not defined".) */
 let dmBadgeBusy = false;
-async function updateDmBadge(){
-  // (1) Pestaña Privados: total de mensajes privados sin leer.
+/* Avisos de mensajes nuevos (Georges, 23 dic 2026): insignias en
+ * Mensajes y Comunidad desde el servidor (coinciden entre
+ * dispositivos), aviso dentro de la app al llegar algo nuevo y
+ * notificación del navegador SOLO si el usuario la activó en su
+ * perfil (nunca se pide el permiso sin que lo pida). */
+let prevBadgeCounts = null; // null = primera lectura (no avisar)
+const baseDocTitle = document.title;
+function browserNotifState(){
+  if(!("Notification" in window)) return "unsupported";
+  return Notification.permission; // granted | denied | default
+}
+async function enableBrowserNotifications(){
+  if(!("Notification" in window)){ toast("Este navegador no admite notificaciones."); return; }
   try{
-    const rb = await fetch("/api/dm/unread-count", { headers: authHeaders() });
+    const perm = await Notification.requestPermission();
+    toast(perm === "granted"
+      ? "🔔 Avisos activados: te avisaremos de mensajes nuevos."
+      : "Sin permiso no podemos avisarte fuera de la app. Las insignias siguen funcionando.");
+  }catch(e){ toast("No se pudo activar el aviso del navegador."); }
+  const b = document.getElementById("notif-btn");
+  if(b) b.textContent = notifBtnLabel();
+}
+function notifBtnLabel(){
+  const st = browserNotifState();
+  if(st === "granted") return "🔔 Avisos de mensajes activados";
+  if(st === "denied") return "🔕 Avisos bloqueados en el navegador";
+  if(st === "unsupported") return "🔕 Este navegador no admite avisos";
+  return "🔔 Activar avisos de mensajes nuevos";
+}
+function notifyNewMessages(kind, count){
+  const msg = kind === "dm"
+    ? "✉️ Tienes un mensaje privado nuevo"
+    : "💬 Hay actividad nueva en la comunidad";
+  const active = document.querySelector(".tab.active");
+  const looking = !document.hidden && active &&
+    ((kind === "dm" && active.dataset.tab === "privados") ||
+     (kind === "community" && groupChatVisible()));
+  if(!looking) toast(msg);
+  if(browserNotifState() === "granted" && document.hidden){
+    try{
+      const n = new Notification("Reaviva tu Fe", {
+        body: msg.replace(/^[^ ]+ /, "") + (count > 1 ? " (" + count + " sin leer)" : ""),
+        icon: "/favicon.png", tag: "reaviva-" + kind,
+      });
+      n.onclick = () => { window.focus(); n.close(); };
+    }catch(e){ /* el navegador lo impidió: queda la insignia */ }
+  }
+}
+async function updateDmBadge(){
+  // (1) Insignias de Privados y Comunidad desde el servidor.
+  try{
+    const rb = await fetch("/api/notifications/badges", { headers: authHeaders() });
     if(rb.ok){
       const jb = await rb.json();
+      const dm = Number(jb.dm) || 0;
+      const community = Number(jb.community) || 0;
       const nb = document.getElementById("dm-badge");
       if(nb){
-        const n = Number(jb.count) || 0;
-        nb.style.display = n ? "" : "none";
-        nb.textContent = n > 99 ? "99+" : n;
+        nb.style.display = dm ? "" : "none";
+        nb.textContent = dm > 99 ? "99+" : dm;
       }
+      if(!groupChatVisible()){
+        groupUnread = community; saveGroupUnread(); updateGroupBadge();
+      }
+      const total = dm + community;
+      document.title = total > 0 ? "(" + (total > 99 ? "99+" : total) + ") " + baseDocTitle : baseDocTitle;
+      if(prevBadgeCounts){
+        if(dm > prevBadgeCounts.dm) notifyNewMessages("dm", dm);
+        if(community > prevBadgeCounts.community) notifyNewMessages("community", community);
+      }
+      prevBadgeCounts = { dm, community };
     }
   }catch(e){ /* sin conexión: no hacer nada */ }
   // (2) Ventanitas abiertas.
