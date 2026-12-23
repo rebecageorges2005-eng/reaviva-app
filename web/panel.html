@@ -581,6 +581,61 @@ async function loadCancellations(){
       }).join("")+'</tbody></table>';
   }catch(e){ box.innerHTML='<p style="color:#a33">Error cargando cancelaciones</p>'; }
 }
+
+/* ---------- 📄 PDF mensual automático + historial ---------- */
+function prevMonthStr(){
+  var d=new Date(Date.now()-4*3600*1000);
+  d.setUTCDate(1); d.setUTCMonth(d.getUTCMonth()-1);
+  return d.toISOString().slice(0,7);
+}
+function monthlyMonth(){ return (($("#rep-month")||{}).value||prevMonthStr()).trim(); }
+async function loadMonthlySummary(){
+  var box=$("#rep-monthly-summary"); if(!box) return;
+  box.innerHTML='<p style="color:var(--cocoa-soft)">Cargando resumen mensual…</p>';
+  try{
+    var d=await api("GET","/api/admin/reports/monthly?month="+encodeURIComponent(monthlyMonth()));
+    box.innerHTML='<p style="font-size:.9rem"><b>'+esc(d.label)+'</b></p>'+
+      '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">'+
+      '<span class="badge ok">👥 Total: '+d.totalUsuarios+'</span>'+
+      '<span class="badge ok">🆕 Nuevos: '+d.nuevos+'</span>'+
+      '<span class="badge ok">💳 Con plan: '+d.conPlan+'</span>'+
+      '<span class="badge ok">💰 Pagaron: '+d.pagaron+' · $'+Number(d.ingreso).toFixed(2)+'</span>'+
+      '<span class="badge ok">❌ Cancelaciones: '+d.cancelaciones+'</span>'+
+      '<span class="badge ok">🛡️ IPs bloqueadas: '+d.ipsBloqueadas+'</span></div>';
+  }catch(e){ box.innerHTML='<p style="color:#a33">Error: '+esc(e.message)+'</p>'; }
+}
+function downloadMonthlyPdf(){
+  downloadPdf("/api/admin/reports/monthly.pdf?month="+encodeURIComponent(monthlyMonth()),
+    "reaviva-reporte-mensual-"+monthlyMonth()+".pdf");
+}
+async function sendMonthlyPdfNow(){
+  var btn=$("#rep-monthly-send"); var out=$("#rep-monthly-result");
+  if(btn) btn.disabled=true;
+  if(out) out.textContent="Generando y enviando…";
+  try{
+    var d=await api("POST","/api/admin/reports/monthly/send",{month:monthlyMonth()});
+    if(out) out.textContent=d.sent?("✅ PDF enviado a "+d.recipient):("⚠️ No salió el correo ("+(d.reason||"falló")+"); quedó guardado en el historial.");
+    loadPdfHistory();
+  }catch(e){ if(out) out.textContent="Error: "+e.message; }
+  if(btn) btn.disabled=false;
+}
+async function loadPdfHistory(){
+  var box=$("#pdf-history-box"); if(!box) return;
+  var inp=$("#rep-month"); if(inp && !inp.value) inp.value=prevMonthStr();
+  try{
+    var d=await api("GET","/api/admin/reports/pdf-history");
+    var rows=d.reportes||[];
+    if(!rows.length){ box.innerHTML='<p style="color:var(--cocoa-soft)">Aún no hay PDF automáticos. El mensual se envía solo al cambiar el mes; también puedes generarlo ahora con el botón de arriba.</p>'; return; }
+    var tipo={monthly_auto:"📄 Mensual automático",monthly_manual:"📄 Mensual manual",pre_delete:"🗑️ Antes de borrar"};
+    box.innerHTML='<table><thead><tr><th>Generado</th><th>Tipo</th><th>Título</th><th>Correo</th><th></th></tr></thead><tbody>'+
+      rows.map(function(x){
+        var estado=x.estado==="sent"?("✅ Enviado "+esc(x.enviado||"")):(x.estado==="failed"?("⚠️ Falló: "+esc(x.detalle||"")):"⏳ Pendiente");
+        return '<tr><td style="white-space:nowrap">'+esc(x.generado)+'</td><td>'+esc(tipo[x.tipo]||x.tipo)+'</td><td>'+esc(x.titulo)+'</td><td>'+estado+'</td>'+
+        '<td><button class="btn btn-sm" onclick="downloadPdf(\'/api/admin/reports/pdf-history/'+x.id+'.pdf\',\''+esc(x.archivo)+'\')">⬇️ PDF</button></td></tr>';
+      }).join("")+'</tbody></table>';
+  }catch(e){ box.innerHTML='<p style="color:#a33">Error cargando historial de PDF</p>'; }
+}
+
 async function sendReminderNow(){
   try{
     var d=await api("POST","/api/admin/message-templates/remind",{});
@@ -721,6 +776,16 @@ async function render(){
       '<button class="btn" onclick="downloadConversationPdf()">⬇️ PDF conversación</button></div>'+
       '<small id="rep-search-info" style="display:block;color:var(--cocoa-soft);margin:4px 0 8px"></small>'+
       '<div id="rep-user-result" style="margin-top:8px"></div>'+
+      '<h4 style="margin-top:18px">📄 PDF mensual automático</h4>'+
+      '<p style="font-size:.85rem;color:var(--cocoa-soft);margin-bottom:8px">Cada mes te llega solo a tu correo el PDF con registrados por país, quiénes pagaron y cancelaron, usuarios nuevos, dinero que entró, actividades sospechosas y dónde hay más público (web, Android e iOS). Antes de cualquier limpieza que borre registros también te llega un PDF con todo lo que se va a borrar; si ese correo no sale, no se borra nada.</p>'+
+      '<div class="toolbar"><input id="rep-month" type="month" class="field"> '+
+      '<button class="btn" onclick="loadMonthlySummary()">Ver resumen</button> '+
+      '<button class="btn" onclick="downloadMonthlyPdf()">⬇️ Descargar PDF mensual</button> '+
+      '<button class="btn" id="rep-monthly-send" onclick="sendMonthlyPdfNow()">📧 Generar y enviarme el PDF</button> '+
+      '<span id="rep-monthly-result" style="font-size:.85rem"></span></div>'+
+      '<div id="rep-monthly-summary" style="margin-top:8px"></div>'+
+      '<h4 style="margin-top:18px">🗂️ Historial de PDF automáticos</h4>'+
+      '<div id="pdf-history-box" class="scroll-box small"><p style="color:var(--cocoa-soft)">Cargando…</p></div>'+
       '</div>'+
       '<h2 class="sec">📬 Correo masivo</h2>'+
       '<div class="block">'+
@@ -787,7 +852,7 @@ async function render(){
       '<h2 class="sec">🚫 Seguridad: usuarios baneados</h2>'+
       '<div class="block"><p style="font-size:.85rem;color:var(--cocoa-soft);margin-bottom:10px">Cuentas suspendidas permanentemente. No pueden entrar y sus tokens quedan invalidados.</p>'+
       '<div class="scroll-box small"><table><thead><tr><th>Nombre</th><th>Email</th><th>País</th><th>Motivo</th><th></th></tr></thead><tbody id="banned-body"><tr><td colspan="5">Cargando…</td></tr></tbody></table></div></div>';
-    loadGrowth(); loadUsers(); loadSent(); loadCommunity(); loadBackupEmail(); loadBlockedIps(); loadBannedUsers(); loadMuseReports(); loadLinkPub(); loadContactMessages(); loadVideoMentions(); loadChatAlias(); loadProgramContent(); loadAdminReports(); loadBulkEmail(); loadCancellations();
+    loadGrowth(); loadUsers(); loadSent(); loadCommunity(); loadBackupEmail(); loadBlockedIps(); loadBannedUsers(); loadMuseReports(); loadLinkPub(); loadContactMessages(); loadVideoMentions(); loadChatAlias(); loadProgramContent(); loadAdminReports(); loadBulkEmail(); loadCancellations(); loadPdfHistory();
   }catch(e){ if(e.message==="AUTH") authFail(); else $("#app").innerHTML='<div class="err">No se pudo cargar el panel: '+esc(e.message)+'</div>'; }
 }
 
