@@ -38,6 +38,7 @@ const db = require("../db");
 const { ah } = db;
 const { requireAdmin } = require("./admin");
 const { sendEmail, unsubscribeUrl } = require("../email");
+const { languageOrDefault } = require("../language");
 const { buildActivityPdf, fmtFechaAbs } = require("../report-pdf");
 const { upcomingTemplates, sendAdminReminders } = require("../admin-reminders");
 const {
@@ -617,15 +618,15 @@ async function resolveRecipients(mode, country, userIds) {
     if (!ids.length) return { users: [], total: 0, excluidos: 0 };
     const ph = ids.map(() => "?").join(",");
     rows = await db.all(
-      `SELECT id, name, email, country FROM users WHERE id IN (${ph}) AND is_admin != 1 AND banned != 1 AND ${MARKETING_WHERE}`
+      `SELECT id, name, email, country, language FROM users WHERE id IN (${ph}) AND is_admin != 1 AND banned != 1 AND ${MARKETING_WHERE}`
     , ...ids);
   } else if (mode === "country") {
     const want = normalizeCountry(country);
     if (!want) return { users: [], total: 0, excluidos: 0 };
-    rows = await db.all(`SELECT id, name, email, country FROM users WHERE is_admin != 1 AND banned != 1 AND country IS NOT NULL AND ${MARKETING_WHERE}`);
+    rows = await db.all(`SELECT id, name, email, country, language FROM users WHERE is_admin != 1 AND banned != 1 AND country IS NOT NULL AND ${MARKETING_WHERE}`);
     rows = rows.filter((r) => normalizeCountry(r.country) === want);
   } else {
-    rows = await db.all(`SELECT id, name, email, country FROM users WHERE is_admin != 1 AND banned != 1 AND ${MARKETING_WHERE}`);
+    rows = await db.all(`SELECT id, name, email, country, language FROM users WHERE is_admin != 1 AND banned != 1 AND ${MARKETING_WHERE}`);
   }
   const excluidos = (await db.get("SELECT COUNT(*) AS n FROM users WHERE banned = 1 AND is_admin != 1")).n || 0;
   const users = rows.filter((r) => r.email && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(r.email)));
@@ -638,28 +639,50 @@ function resolveContent(body) {
 
 /* Cuerpo del correo masivo (HTML cálido, marca Reaviva).
  * unsubUrl: enlace de baja firmado del destinatario (obligatorio en
- * envíos reales; en la vista previa del panel puede ir sin él). */
-function bulkEmailHtml(bodyText, unsubUrl) {
+ * envíos reales; en la vista previa del panel puede ir sin él).
+ * IDIOMA: asunto y cuerpo son texto del admin que Georges valida tal
+ * cual antes de enviar — NO se traducen automáticamente. La plantilla
+ * base (lema, pie y línea de baja) sí va en el idioma del destinatario. */
+function bulkEmailHtml(bodyText, unsubUrl, language) {
+  const lang = languageOrDefault(language);
+  const shell = {
+    es: { tagline: "30 días para soltar el dolor y recuperar tu paz",
+          footer: "Reaviva tu Fe — tu proceso de sanación, un día a la vez 💛",
+          unsub: "Recibes este correo porque aceptaste los correos de saludo de Reaviva tu Fe. ",
+          unsubLink: "Darme de baja" },
+    en: { tagline: "30 days to let go of the pain and recover your peace",
+          footer: "Reaviva tu Fe — your healing journey, one day at a time 💛",
+          unsub: "You're receiving this email because you accepted Reaviva tu Fe greeting emails. ",
+          unsubLink: "Unsubscribe" },
+    fr: { tagline: "30 jours pour lâcher la douleur et retrouver ta paix",
+          footer: "Reaviva tu Fe — ton chemin de guérison, un jour à la fois 💛",
+          unsub: "Tu reçois cet e-mail parce que tu as accepté les e-mails de salutation de Reaviva tu Fe. ",
+          unsubLink: "Me désinscrire" },
+    pt: { tagline: "30 dias para soltar a dor e recuperar a sua paz",
+          footer: "Reaviva tu Fe — o seu processo de cura, um dia de cada vez 💛",
+          unsub: "Você recebe este e-mail porque aceitou os e-mails de saudação do Reaviva tu Fe. ",
+          unsubLink: "Cancelar inscrição" },
+  }[lang];
   const safe = String(bodyText || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
   const paras = safe.split(/\n\s*\n/).map((p) =>
     `<p style="color:#4a3728;line-height:1.65;margin:0 0 14px">${p.replace(/\n/g, "<br>")}</p>`).join("");
   return (
-    `<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8">` +
+    `<!DOCTYPE html><html lang="${lang}"><head><meta charset="UTF-8">` +
     `<meta name="viewport" content="width=device-width,initial-scale=1.0"></head>` +
     `<body style="margin:0;padding:0;background:#faf6f1;font-family:-apple-system,'Segoe UI',Roboto,Arial,sans-serif;">` +
     `<div style="max-width:560px;margin:0 auto;padding:32px 20px;">` +
     `<div style="text-align:center;margin-bottom:24px;">` +
     `<div style="font-size:1.6rem;font-weight:800;color:#4a3728;">Reaviva tu Fe<span style="color:#c4704f;">.</span></div>` +
-    `<div style="font-size:.8rem;color:#7a6252;">30 días para soltar el dolor y recuperar tu paz</div>` +
+    `<div style="font-size:.8rem;color:#7a6252;">${shell.tagline}</div>` +
     `</div>` +
     `<div style="background:#ffffff;border-radius:20px;padding:32px 28px;box-shadow:0 4px 20px rgba(74,55,40,.08);">` +
     paras +
     `</div>` +
     `<p style="text-align:center;font-size:.75rem;color:#7a6252;margin-top:20px;">` +
-    `Reaviva tu Fe — tu proceso de sanación, un día a la vez 💛</p>` +
+    `${shell.footer}</p>` +
     (unsubUrl
-      ? `<p style="text-align:center;font-size:.75rem;color:#7a6252;">Recibes este correo porque aceptaste los correos de saludo de Reaviva tu Fe. ` +
-        `<a href="${unsubUrl}" style="color:#7a6252;text-decoration:underline;">Darme de baja</a></p>`
+      ? `<p style="text-align:center;font-size:.75rem;color:#7a6252;">${shell.unsub}` +
+        `<a href="${unsubUrl}" style="color:#7a6252;text-decoration:underline;">${shell.unsubLink}</a></p>`
       : "") +
     `</div></body></html>`
   );
@@ -734,7 +757,7 @@ router.post("/bulk-email/send", requireAdmin, ah(async (req, res) => {
       // List-Unsubscribe one-click (Gmail/Yahoo lo exigen al masivo).
       const unsub = unsubscribeUrl(u.id, u.email);
       const r = await emailSender({
-        to: u.email, subject, html: bulkEmailHtml(bodyText, unsub),
+        to: u.email, subject, html: bulkEmailHtml(bodyText, unsub, u.language),
         headers: {
           "List-Unsubscribe": `<${unsub}>`,
           "List-Unsubscribe-Post": "List-Unsubscribe=One-Click",

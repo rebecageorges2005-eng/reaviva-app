@@ -355,9 +355,9 @@ async function webhookHandler(req, res) {
         console.log(`[paypal] ${targetEmail} → ${type}${grace ? " (gracia 48h)" : ""}`);
         if (type === "BILLING.SUBSCRIPTION.PAYMENT.FAILED" && (!prev || prev.status !== "PAST_DUE")) {
           try {
-            const u = await db.get("SELECT id, name FROM users WHERE email = ?", targetEmail);
+            const u = await db.get("SELECT id, name, language FROM users WHERE email = ?", targetEmail);
             const sub2 = await db.get("SELECT grace_until FROM paypal_subscriptions WHERE email = ?", targetEmail);
-            sendPaymentFailedEmail({ to: targetEmail, name: u?.name, graceUntil: sub2?.grace_until });
+            sendPaymentFailedEmail({ to: targetEmail, name: u?.name, graceUntil: sub2?.grace_until, language: u?.language });
             if (u) {
               await db.run(
                 "INSERT INTO admin_messages (user_id, email, title, body) VALUES (?, ?, ?, ?)",
