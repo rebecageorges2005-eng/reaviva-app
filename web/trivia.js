@@ -39,7 +39,7 @@ function triviaRenewText(){
   if(!T.renewsAt) return "";
   const d = new Date(T.renewsAt);
   if(isNaN(d.getTime())) return "";
-  try{ return d.toLocaleString("es", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }); }
+  try{ return d.toLocaleString((typeof getLang === "function" ? getLang() : "es"), { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }); }
   catch(e){ return d.toLocaleString(); }
 }
 

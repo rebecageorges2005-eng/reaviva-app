@@ -31,7 +31,9 @@ const store = {
 };
 const todayKey = () => new Date().toISOString().slice(0,10);
 function toast(msg){
-  const t = $("#toast"); t.textContent = msg; t.classList.add("show");
+  const t = $("#toast");
+  try{ if(typeof translatePhrase === "function") msg = translatePhrase(msg); }catch(e){}
+  t.textContent = msg; t.classList.add("show");
   clearTimeout(t._h); t._h = setTimeout(()=>t.classList.remove("show"), 2600);
 }
 
@@ -179,7 +181,7 @@ function hideBillingLockout(){ const ov = $("#billing-lockout"); if(ov) ov.remov
 function insertChatLink(){
   const ta = $("#community-text");
   if(!ta || ta.disabled) return;
-  let url = prompt("Pega tu link (https://…):", "");
+  let url = prompt((typeof translatePhrase === "function" ? translatePhrase("Pega tu link (https://…):") : "Pega tu link (https://…):"), "");
   if(url === null) return;
   url = url.trim();
   if(!url) return;
@@ -741,6 +743,15 @@ function saveSession(token, user){
     marketingOptIn: user.marketingOptIn === true,
   });
   store.set("reaviva_admin", user.isAdmin === true);
+  // Idioma SOLO del dispositivo (24 dic 2026): se sincroniza al servidor
+  // para que los correos del sistema salgan en ese idioma. Sin selector.
+  try{
+    if(typeof getLang === "function" && user.language !== getLang()){
+      fetch("/api/auth/language", { method:"PATCH",
+        headers:{ "Content-Type":"application/json", "Authorization":"Bearer " + token },
+        body: JSON.stringify({ language: getLang() }) }).catch(()=>{});
+    }
+  }catch(e){}
   store.set("reaviva_paid", user.subscribed === true || user.isAdmin === true);
   if(!store.get(LS.start, null)) store.set(LS.start, todayKey());
 }
@@ -795,7 +806,7 @@ async function doLogin(ev){
     const r = await fetch("/api/auth/login", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, password, platform: "web" })
+      body: JSON.stringify({ email, password, platform: "web", language: (typeof getLang === "function" ? getLang() : "es") })
     });
     const j = await r.json();
     if(!r.ok){
@@ -1065,7 +1076,7 @@ async function doSignup(ev){
     const r = await fetch("/api/auth/signup", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, email, password, birthdate, gender, country, recaptchaToken, platform: "web", acceptedTerms, marketingOptIn, referred_by: localStorage.getItem("reaviva_ref") || null })
+      body: JSON.stringify({ name, email, password, birthdate, gender, country, recaptchaToken, platform: "web", language: (typeof getLang === "function" ? getLang() : "es"), acceptedTerms, marketingOptIn, referred_by: localStorage.getItem("reaviva_ref") || null })
     });
     const j = await r.json();
     if(!r.ok){ errBox.textContent = j.error || "No se pudo crear la cuenta. Inténtalo de nuevo."; return; }
@@ -1937,8 +1948,8 @@ function openDay(d){
       <div class="part">${esc(p.part)}</div>
       <h2>Día ${p.day} · ${esc(gtext(p.title))}</h2>
     </div>
-    <div class="block audio-block"><h4>🎧 Escuchar</h4><audio controls preload="none" src="/api/program/audio/${p.day}/${userGender()==="F"?"F":"M"}?t=${encodeURIComponent(store.get("reaviva_token","")||"")}" style="width:100%"></audio></div>
-    ${(p.day>=1 && p.day<=37 && VIRAL_TITLES[p.day-1]) ? `<div class="block audio-block"><h4>🎙️ Reflexión de Relaciones</h4><p style="margin:0 0 8px">${esc(VIRAL_TITLES[p.day-1])}</p><audio controls preload="none" src="/api/program/viral-audio/${p.day}?t=${encodeURIComponent(store.get("reaviva_token", "") || "")}" style="width:100%"></audio></div>` : ""}
+    <div class="block audio-block"><h4>🎧 Escuchar</h4><p style="margin:0 0 8px;font-size:.85rem;color:var(--cocoa-soft)">🔊 Audio en español</p><audio controls preload="none" src="/api/program/audio/${p.day}/${userGender()==="F"?"F":"M"}?t=${encodeURIComponent(store.get("reaviva_token","")||"")}" style="width:100%"></audio></div>
+    ${(p.day>=1 && p.day<=37 && VIRAL_TITLES[p.day-1]) ? `<div class="block audio-block"><h4>🎙️ Reflexión de Relaciones</h4><p style="margin:0 0 4px;font-size:.85rem;color:var(--cocoa-soft)">🔊 Audio en español</p><p style="margin:0 0 8px">${esc(VIRAL_TITLES[p.day-1])}</p><audio controls preload="none" src="/api/program/viral-audio/${p.day}?t=${encodeURIComponent(store.get("reaviva_token", "") || "")}" style="width:100%"></audio></div>` : ""}
     <div class="block case"><h4>📖 El caso</h4><p>${esc(gtext(p.caso))}</p></div>
     <div class="block"><h4>💭 Reflexión</h4><p>${esc(gtext(p.reflexion))}</p></div>
     <div class="block"><h4>📝 Su historia</h4><p>${esc(gtext(storyPrompt(p.day)))}</p>
@@ -4096,7 +4107,7 @@ async function deleteSelectedDm(uid){
   const w = dmWindows[uid];
   if(!w || !w.selSet || !w.selSet.size){ toast("Toca los mensajes que quieres eliminar ☑️"); return; }
   const ids = [...w.selSet];
-  if(!confirm("¿Eliminar " + ids.length + " mensaje(s)? Los tuyos se borran para ambos; los recibidos, solo de tu vista.")) return;
+  if(!confirm((typeof translatePhrase === "function" ? translatePhrase("¿Eliminar " + ids.length + " mensaje(s)? Los tuyos se borran para ambos; los recibidos, solo de tu vista.") : "¿Eliminar " + ids.length + " mensaje(s)?"))) return;
   try{
     const r = await fetch("/api/dm/delete", {
       method: "POST",
