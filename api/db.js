@@ -150,6 +150,7 @@ async function migrate() {
       program_start TEXT,
       subscribed    INTEGER NOT NULL DEFAULT 0,
       paypal_subscription_id TEXT,
+      language      TEXT NOT NULL DEFAULT 'es' CHECK (language IN ('es', 'en', 'fr', 'pt')),
       created_at    TEXT NOT NULL DEFAULT (datetime('now'))
     );
 
@@ -1364,6 +1365,31 @@ async function migrate() {
     console.log("[db] migración: tablas de reportes PDF y eventos de seguridad listas");
   } catch (e) {
     console.error("[db] migración reportes PDF / seguridad:", e.message);
+  }
+
+  /* Migración: idioma del usuario (24 dic 2026, decisión de Georges:
+   * texto según idioma del dispositivo es/en/fr/pt, audios en español,
+   * sin selector manual). users.language guarda la preferencia para la
+   * app y para los correos del sistema. Default 'es': los usuarios
+   * existentes y los clientes viejos quedan como estaban. El CHECK
+   * limita los valores guardados a los 4 idiomas soportados; el
+   * UPDATE de saneamiento corrige cualquier fila legada fuera de
+   * rango (idempotente, corre en cada arranque sin efecto si ya está
+   * limpio). */
+  try {
+    const colsLang = await tableCols("users");
+    if (!colsLang.includes("language")) {
+      await db.exec(
+        "ALTER TABLE users ADD COLUMN language TEXT NOT NULL DEFAULT 'es' " +
+        "CHECK (language IN ('es', 'en', 'fr', 'pt'))");
+      console.log("[db] migración: columna users.language agregada");
+    }
+    await db.run(
+      "UPDATE users SET language = 'es' " +
+      "WHERE language IS NULL OR language NOT IN ('es', 'en', 'fr', 'pt')");
+    console.log("[db] migración: users.language lista");
+  } catch (e) {
+    console.error("[db] migración language:", e.message);
   }
 }
 

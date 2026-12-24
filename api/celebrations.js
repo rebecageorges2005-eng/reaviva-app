@@ -221,7 +221,7 @@ const isLeap = (y) => (y % 4 === 0 && y % 100 !== 0) || y % 400 === 0;
 async function runCelebrations(){
   const hoy = hoyLaPaz();
   const users = await db.all(
-    `SELECT id, name, email, birthdate, created_at FROM users
+    `SELECT id, name, email, birthdate, created_at, language FROM users
      WHERE email_verified = 1 AND is_admin = 0
        AND email NOT LIKE '%@test.com' AND email NOT LIKE '%@reavivaapp.com'`);
   const out = { fecha: `${hoy.y}-${String(hoy.m).padStart(2, "0")}-${String(hoy.d).padStart(2, "0")}`, cumpleanos: [], semestre: [] };
@@ -246,6 +246,7 @@ async function runCelebrations(){
               asunto: fill(t.a, { nombre }),
               titulo: fill(t.a, { nombre }),
               parrafos: t.c.map(p => fill(p, { nombre })),
+              language: u.language,
             });
             out.cumpleanos.push({ nombre: u.name, email: u.email, plantilla: idx + 1 });
           }
@@ -270,6 +271,7 @@ async function runCelebrations(){
               asunto: fill(t.a, { nombre, meses }),
               titulo: fill(t.a, { nombre, meses }),
               parrafos: t.c.map(p => fill(p, { nombre, meses })),
+              language: u.language,
             });
             out.semestre.push({ nombre: u.name, email: u.email, meses, plantilla: idx + 1 });
           }
