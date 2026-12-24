@@ -51,6 +51,7 @@ const path = require("path");
 
 const db = require("./db");
 const { sendDailyProgressEmail, sendRenewalReminderEmail } = require("./email");
+const { languageOrDefault } = require("./language");
 
 const TZ = "America/La_Paz";
 const SITE_URL = (process.env.SITE_URL || "https://www.reavivaapp.com").replace(/\/$/, "");
@@ -140,8 +141,12 @@ function loadDayTitles() {
   }
 }
 
-/* Título y parte de la tarea de un día dado (o genérico si no se leyó). */
-function taskFor(day, gender, titles) {
+/* Título y parte de la tarea de un día dado (o genérico si no se leyó).
+ * El título de la tarea y el nombre del tema vienen del contenido del
+ * programa y quedan en español (como los audios); las etiquetas de la
+ * parte sí van en el idioma del usuario. */
+function taskFor(day, gender, titles, language) {
+  const lang = languageOrDefault(language);
   if (day <= 30 && titles) {
     const p = titles.fase1.find((x) => x.day === day);
     if (p) return { part: p.part, title: gtext(p.title, gender) };
@@ -151,14 +156,20 @@ function taskFor(day, gender, titles) {
     const title = titles.f2Titles[info.themeIndex * 7 + (info.cycleDay - 1)];
     const theme = titles.f2Themes[info.themeIndex];
     if (title && theme) {
+      const fase2 = { es: "Fase 2", en: "Phase 2", fr: "Phase 2", pt: "Fase 2" }[lang];
+      const ciclo = { es: "Ciclo", en: "Cycle", fr: "Cycle", pt: "Ciclo" }[lang];
+      const vuelta = { es: "Vuelta", en: "Round", fr: "Tour", pt: "Volta" }[lang];
       return {
-        part: "Fase 2 · Ciclo " + info.cycle + " — " + theme +
-          (info.vuelta > 1 ? " · Vuelta " + info.vuelta : ""),
+        part: fase2 + " · " + ciclo + " " + info.cycle + " — " + theme +
+          (info.vuelta > 1 ? " · " + vuelta + " " + info.vuelta : ""),
         title: gtext(title, gender),
       };
     }
   }
-  return { part: day <= 30 ? "Programa de 30 días" : "Fase 2 · Seguir sanando", title: null };
+  const generic = day <= 30
+    ? { es: "Programa de 30 días", en: "30-day program", fr: "Programme de 30 jours", pt: "Programa de 30 dias" }[lang]
+    : { es: "Fase 2 · Seguir sanando", en: "Phase 2 · Keep healing", fr: "Phase 2 · Continuer à guérir", pt: "Fase 2 · Continuar curando" }[lang];
+  return { part: generic, title: null };
 }
 
 /* Primer día pendiente: menor día no completado <= día de
@@ -178,31 +189,94 @@ function pendingDayFor(doneDays, calendarDay) {
  * NO al día de calendario, aunque el calendario ya haya avanzado.
  * Sin pendiente, comportamiento anterior (día de calendario). */
 function buildNotification(user, doneDays, todayKey, titles) {
+  const lang = languageOrDefault(user.language);
   const calendarDay = programDayFor(user, todayKey);
   const pending = pendingDayFor(doneDays, calendarDay);
   const programDay = pending || calendarDay;
   const completed = doneDays.length;
   const streak = streakFor(doneDays, calendarDay);
-  const task = taskFor(programDay, user.gender, titles);
-  const name = String(user.name || "amigo/a").split(" ")[0];
-  const title = pending
-    ? `Tienes pendiente el día ${programDay} 💛`
-    : (programDay <= 30
-      ? `Tu día ${programDay} de 30 te espera 💛`
-      : `Tu día ${programDay} · Seguir sanando 💛`);
-  const lines = [
-    `Hola ${name},`,
-    pending
-      ? `Tienes pendiente el día ${programDay}${programDay <= 30 ? " de 30" : ""} en Reaviva tu Fe.`
-      : (programDay <= 30
-        ? `Hoy es tu día ${programDay} de 30 en Reaviva tu Fe.`
-        : `Hoy es tu día ${programDay} en Reaviva tu Fe (${task.part}).`),
-    `Llevas ${completed} día${completed === 1 ? "" : "s"} completado${completed === 1 ? "" : "s"}` +
-      (streak > 0 ? ` y una racha de ${streak} día${streak === 1 ? "" : "s"} 🔥.` : "."),
-  ];
-  if (task.title) lines.push(pending ? `La tarea pendiente: “${task.title}”.` : `La tarea de hoy: “${task.title}”.`);
-  lines.push(`Entra y continúa tu día ${programDay}: ${SITE_URL}`);
-  lines.push("Un día a la vez 💛");
+  const task = taskFor(programDay, user.gender, titles, lang);
+  const fallbackName = { es: "amigo/a", en: "friend", fr: "ami(e)", pt: "amigo(a)" }[lang];
+  const name = String(user.name || fallbackName).split(" ")[0];
+  const t = {
+    es: {
+      title: pending
+        ? `Tienes pendiente el día ${programDay} 💛`
+        : (programDay <= 30
+          ? `Tu día ${programDay} de 30 te espera 💛`
+          : `Tu día ${programDay} · Seguir sanando 💛`),
+      hello: `Hola ${name},`,
+      dia: pending
+        ? `Tienes pendiente el día ${programDay}${programDay <= 30 ? " de 30" : ""} en Reaviva tu Fe.`
+        : (programDay <= 30
+          ? `Hoy es tu día ${programDay} de 30 en Reaviva tu Fe.`
+          : `Hoy es tu día ${programDay} en Reaviva tu Fe (${task.part}).`),
+      progreso: `Llevas ${completed} día${completed === 1 ? "" : "s"} completado${completed === 1 ? "" : "s"}` +
+        (streak > 0 ? ` y una racha de ${streak} día${streak === 1 ? "" : "s"} 🔥.` : "."),
+      tarea: pending ? "La tarea pendiente" : "La tarea de hoy",
+      entra: `Entra y continúa tu día ${programDay}: ${SITE_URL}`,
+      closing: "Un día a la vez 💛",
+    },
+    en: {
+      title: pending
+        ? `Day ${programDay} is still pending 💛`
+        : (programDay <= 30
+          ? `Your day ${programDay} of 30 is waiting for you 💛`
+          : `Your day ${programDay} · Keep healing 💛`),
+      hello: `Hello ${name},`,
+      dia: pending
+        ? `Day ${programDay}${programDay <= 30 ? " of 30" : ""} is still pending in Reaviva tu Fe.`
+        : (programDay <= 30
+          ? `Today is your day ${programDay} of 30 in Reaviva tu Fe.`
+          : `Today is your day ${programDay} in Reaviva tu Fe (${task.part}).`),
+      progreso: `You have completed ${completed} day${completed === 1 ? "" : "s"}` +
+        (streak > 0 ? ` with a streak of ${streak} day${streak === 1 ? "" : "s"} 🔥.` : "."),
+      tarea: pending ? "The pending task" : "Today's task",
+      entra: `Come in and continue your day ${programDay}: ${SITE_URL}`,
+      closing: "One day at a time 💛",
+    },
+    fr: {
+      title: pending
+        ? `Le jour ${programDay} t'attend encore 💛`
+        : (programDay <= 30
+          ? `Ton jour ${programDay} sur 30 t'attend 💛`
+          : `Ton jour ${programDay} · Continuer à guérir 💛`),
+      hello: `Bonjour ${name},`,
+      dia: pending
+        ? `Le jour ${programDay}${programDay <= 30 ? " sur 30" : ""} t'attend encore dans Reaviva tu Fe.`
+        : (programDay <= 30
+          ? `Aujourd'hui, c'est ton jour ${programDay} sur 30 dans Reaviva tu Fe.`
+          : `Aujourd'hui, c'est ton jour ${programDay} dans Reaviva tu Fe (${task.part}).`),
+      progreso: `Tu as terminé ${completed} jour${completed === 1 ? "" : "s"}` +
+        (streak > 0 ? ` avec une série de ${streak} jour${streak === 1 ? "" : "s"} 🔥.` : "."),
+      tarea: pending ? "La tâche en attente" : "La tâche du jour",
+      entra: `Entre et continue ton jour ${programDay} : ${SITE_URL}`,
+      closing: "Un jour à la fois 💛",
+    },
+    pt: {
+      title: pending
+        ? `O dia ${programDay} está pendente 💛`
+        : (programDay <= 30
+          ? `O seu dia ${programDay} de 30 espera por você 💛`
+          : `O seu dia ${programDay} · Continuar curando 💛`),
+      hello: `Olá ${name},`,
+      dia: pending
+        ? `O dia ${programDay}${programDay <= 30 ? " de 30" : ""} está pendente no Reaviva tu Fe.`
+        : (programDay <= 30
+          ? `Hoje é o seu dia ${programDay} de 30 no Reaviva tu Fe.`
+          : `Hoje é o seu dia ${programDay} no Reaviva tu Fe (${task.part}).`),
+      progreso: `Você já completou ${completed} dia${completed === 1 ? "" : "s"}` +
+        (streak > 0 ? ` com uma sequência de ${streak} dia${streak === 1 ? "" : "s"} 🔥.` : "."),
+      tarea: pending ? "A tarefa pendente" : "A tarefa de hoje",
+      entra: `Entre e continue o seu dia ${programDay}: ${SITE_URL}`,
+      closing: "Um dia de cada vez 💛",
+    },
+  }[lang];
+  const title = t.title;
+  const lines = [t.hello, t.dia, t.progreso];
+  if (task.title) lines.push(`${t.tarea}: “${task.title}”.`);
+  lines.push(t.entra);
+  lines.push(t.closing);
   return {
     dayKey: todayKey,
     programDay,
@@ -252,7 +326,7 @@ async function generateDailyNotifications(opts = {}) {
   await ensureTable();
   const titles = loadDayTitles();
   const users = await db.all(
-    `SELECT id, email, name, gender, program_start, created_at
+    `SELECT id, email, name, gender, program_start, created_at, language
      FROM users
      WHERE email_verified = 1
        AND is_admin != 1
@@ -291,6 +365,7 @@ async function generateDailyNotifications(opts = {}) {
         programDay: notif.programDay, phase: notif.phase, part: notif.part,
         taskTitle: notif.taskTitle, completedCount: notif.completedCount,
         streak: notif.streak, pending: notif.pending,
+        language: user.language,
       });
       if (sent && sent.sent) summary.emailed++;
       else summary.failures.push({ userId: user.id, reason: "email:" + (sent ? sent.reason : "desconocido") });
@@ -307,7 +382,7 @@ async function generateDailyNotifications(opts = {}) {
   if (!opts.dryRun) {
     try {
       const annuals = await db.all(
-        `SELECT id, email, name, plan_expires_at FROM users
+        `SELECT id, email, name, plan_expires_at, language FROM users
          WHERE subscribed = 1 AND is_admin != 1 AND banned != 1
            AND deleted_at IS NULL AND email_verified = 1
            AND plan_type IN ('annual', 'yearly', 'anual')
@@ -319,6 +394,7 @@ async function generateDailyNotifications(opts = {}) {
         try {
           const sent = await sendRenewalReminderEmail({
             to: u.email, name: u.name, expiresAt: u.plan_expires_at,
+            language: u.language,
           });
           if (sent && sent.sent) {
             await db.run("UPDATE users SET renewal_reminder_sent_for = ? WHERE id = ?",
@@ -336,7 +412,7 @@ async function generateDailyNotifications(opts = {}) {
      * paypal_subscriptions.next_billing_date (no en users). */
     try {
       const paypalAnnuals = await db.all(
-        `SELECT u.id, u.email, u.name, p.next_billing_date
+        `SELECT u.id, u.email, u.name, u.language, p.next_billing_date
          FROM paypal_subscriptions p JOIN users u ON LOWER(u.email) = LOWER(p.email)
          WHERE p.status = 'ACTIVE' AND u.subscribed = 1 AND u.is_admin != 1
            AND u.deleted_at IS NULL AND u.email_verified = 1
@@ -349,6 +425,7 @@ async function generateDailyNotifications(opts = {}) {
         try {
           const sent = await sendRenewalReminderEmail({
             to: u.email, name: u.name, expiresAt: u.next_billing_date,
+            language: u.language,
           });
           if (sent && sent.sent) {
             await db.run("UPDATE users SET renewal_reminder_sent_for = ? WHERE id = ?",

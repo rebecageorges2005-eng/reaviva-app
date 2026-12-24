@@ -7,7 +7,8 @@ const jwt = require("jsonwebtoken");
 const crypto = require("crypto");
 const db = require("../db");
 const { ah } = db;
-const { sendVerificationEmail, sendWelcomeEmail, sendLoginAlertEmail, verifyUnsubscribeToken } = require("../email");
+const { sendVerificationEmail, sendWelcomeEmail, sendLoginAlertEmail, sendPasswordResetCodeEmail, verifyUnsubscribeToken } = require("../email");
+const { normalizeLanguage, languageOrDefault, SUPPORTED_LANGUAGES } = require("../language");
 
 /* Versión vigente de términos + privacidad (fecha de la última
  * actualización publicada en web/terminos.html y web/privacidad.html).
@@ -82,7 +83,156 @@ function publicUser(row) {
     bio: row.bio || null,
     // Consentimiento de correos de saludo (para el interruptor en perfil).
     marketingOptIn: row.marketing_opt_in === 1 && !row.email_unsubscribed_at,
+    // Idioma preferido (es/en/fr/pt): la app lo usa al entrar y el
+    // cliente lo sincroniza desde el idioma del dispositivo vía PATCH /api/auth/language.
+    language: languageOrDefault(row.language),
   };
+}
+
+/* ---------- Idioma (es/en/fr/pt) ----------
+ * Textos de errores/mensajes comunes de auth en los 4 idiomas.
+ * Reglas de elección (sin filtrar datos):
+ *   - Sin sesión (registro, credenciales incorrectas): manda el
+ *     `language` del body; si no viene o es inválido, español. NUNCA
+ *     se usa el idioma guardado de una cuenta cuya contraseña no se
+ *     comprobó (revelaría que el correo existe).
+ *   - Con contraseña comprobada o con sesión: body válido o, si no,
+ *     la preferencia guardada del usuario.
+ * Los mensajes de rate-limit (security.js) quedan en español. */
+const AUTH_TEXT = {
+  nameRequired: { es: "El nombre es requerido", en: "Name is required", fr: "Le nom est requis", pt: "O nome é obrigatório" },
+  invalidEmail: { es: "Correo inválido", en: "Invalid email", fr: "Adresse e-mail invalide", pt: "E-mail inválido" },
+  strongPassword: {
+    es: "La contraseña debe tener mínimo 8 caracteres, 1 mayúscula, 1 minúscula, 1 número y 1 carácter especial",
+    en: "Password must be at least 8 characters, with 1 uppercase letter, 1 lowercase letter, 1 number and 1 special character",
+    fr: "Le mot de passe doit contenir au moins 8 caractères, 1 majuscule, 1 minuscule, 1 chiffre et 1 caractère spécial",
+    pt: "A senha deve ter no mínimo 8 caracteres, 1 letra maiúscula, 1 minúscula, 1 número e 1 caractere especial",
+  },
+  invalidBirthdate: { es: "Fecha de nacimiento inválida", en: "Invalid date of birth", fr: "Date de naissance invalide", pt: "Data de nascimento inválida" },
+  under18: {
+    es: "Debes tener al menos 18 años para registrarte.",
+    en: "You must be at least 18 years old to sign up.",
+    fr: "Tu dois avoir au moins 18 ans pour t'inscrire.",
+    pt: "Você deve ter pelo menos 18 anos para se registrar.",
+  },
+  over90: {
+    es: "La edad máxima para registrarse es 90 años.",
+    en: "The maximum age to sign up is 90 years old.",
+    fr: "L'âge maximum pour s'inscrire est de 90 ans.",
+    pt: "A idade máxima para se registrar é 90 anos.",
+  },
+  gender: { es: "Elige si eres hombre o mujer", en: "Please choose whether you are a man or a woman", fr: "Choisis si tu es un homme ou une femme", pt: "Escolha se você é homem ou mulher" },
+  country: { es: "Elige tu país", en: "Please choose your country", fr: "Choisis ton pays", pt: "Escolha o seu país" },
+  terms: {
+    es: "Debes aceptar los Términos de Servicio y la Política de Privacidad para crear tu cuenta.",
+    en: "You must accept the Terms of Service and the Privacy Policy to create your account.",
+    fr: "Tu dois accepter les Conditions d'utilisation et la Politique de confidentialité pour créer ton compte.",
+    pt: "Você deve aceitar os Termos de Serviço e a Política de Privacidade para criar a sua conta.",
+  },
+  emailExists: { es: "Ese correo ya está registrado", en: "That email is already registered", fr: "Cette adresse e-mail est déjà enregistrée", pt: "Esse e-mail já está registrado" },
+  recaptcha: { es: "Verifica que no eres un robot 🤖", en: "Please verify that you are not a robot 🤖", fr: "Vérifie que tu n'es pas un robot 🤖", pt: "Verifique que você não é um robô 🤖" },
+  signupOk: {
+    es: "Te enviamos un link de confirmación a tu correo. Haz clic en el link para activar tu cuenta.",
+    en: "We sent a confirmation link to your email. Click the link to activate your account.",
+    fr: "Nous t'avons envoyé un lien de confirmation par e-mail. Clique sur le lien pour activer ton compte.",
+    pt: "Enviamos um link de confirmação para o seu e-mail. Clique no link para ativar a sua conta.",
+  },
+  invalidCredentials: { es: "Correo o contraseña incorrectos", en: "Incorrect email or password", fr: "E-mail ou mot de passe incorrect", pt: "E-mail ou senha incorretos" },
+  locked48: {
+    es: "Cuenta desactivada por 48 horas por múltiples intentos fallidos.",
+    en: "Account disabled for 48 hours due to multiple failed attempts.",
+    fr: "Compte désactivé pendant 48 heures en raison de plusieurs tentatives échouées.",
+    pt: "Conta desativada por 48 horas devido a várias tentativas falhadas.",
+  },
+  banned: { es: "Cuenta suspendida permanentemente.", en: "Account permanently suspended.", fr: "Compte suspendu définitivement.", pt: "Conta suspensa permanentemente." },
+  deleted: { es: "Esta cuenta fue eliminada.", en: "This account was deleted.", fr: "Ce compte a été supprimé.", pt: "Esta conta foi excluída." },
+  disabled15: {
+    es: "Cuenta deshabilitada por 15 días por seguridad. Tu saldo RV se perdió.",
+    en: "Account disabled for 15 days for security reasons. Your RV balance was lost.",
+    fr: "Compte désactivé pendant 15 jours pour des raisons de sécurité. Ton solde de RV a été perdu.",
+    pt: "Conta desativada por 15 dias por segurança. O seu saldo de RV foi perdido.",
+  },
+  needsVerification: {
+    es: "Confirma tu correo antes de entrar. Revisa tu bandeja.",
+    en: "Confirm your email before signing in. Check your inbox.",
+    fr: "Confirme ton adresse e-mail avant de te connecter. Vérifie ta boîte de réception.",
+    pt: "Confirme o seu e-mail antes de entrar. Verifique a sua caixa de entrada.",
+  },
+  resendGeneric: {
+    es: "Si ese correo está registrado, te enviamos un nuevo link.",
+    en: "If that email is registered, we sent you a new link.",
+    fr: "Si cette adresse e-mail est enregistrée, nous t'avons envoyé un nouveau lien.",
+    pt: "Se esse e-mail estiver registrado, enviamos um novo link.",
+  },
+  resendAlready: {
+    es: "Tu cuenta ya está confirmada. Ya puedes entrar.",
+    en: "Your account is already confirmed. You can sign in now.",
+    fr: "Ton compte est déjà confirmé. Tu peux te connecter.",
+    pt: "A sua conta já está confirmada. Você já pode entrar.",
+  },
+  resendTooMany: {
+    es: "Demasiados intentos. Espera una hora e inténtalo de nuevo.",
+    en: "Too many attempts. Wait one hour and try again.",
+    fr: "Trop de tentatives. Attends une heure et réessaie.",
+    pt: "Muitas tentativas. Aguarde uma hora e tente novamente.",
+  },
+  resendOk: {
+    es: "Te enviamos un nuevo link de confirmación. Revisa tu correo.",
+    en: "We sent you a new confirmation link. Check your email.",
+    fr: "Nous t'avons envoyé un nouveau lien de confirmation. Vérifie ton e-mail.",
+    pt: "Enviamos um novo link de confirmação. Verifique o seu e-mail.",
+  },
+  forgotOk: {
+    es: "Si el correo existe, te enviamos un código de 10 segundos.",
+    en: "If the email exists, we sent you a 10-second code.",
+    fr: "Si l'adresse e-mail existe, nous t'avons envoyé un code de 10 secondes.",
+    pt: "Se o e-mail existir, enviamos um código de 10 segundos.",
+  },
+  codeRequired: { es: "Correo y código requeridos", en: "Email and code are required", fr: "E-mail et code requis", pt: "E-mail e código obrigatórios" },
+  codeInvalid: { es: "Código inválido o vencido", en: "Invalid or expired code", fr: "Code invalide ou expiré", pt: "Código inválido ou expirado" },
+  codeInvalidClock: { es: "Código inválido o vencido ⏳", en: "Invalid or expired code ⏳", fr: "Code invalide ou expiré ⏳", pt: "Código inválido ou expirado ⏳" },
+  codeOk: {
+    es: "Entra y cambia tu contraseña ahora 🔑",
+    en: "Sign in and change your password now 🔑",
+    fr: "Connecte-toi et change ton mot de passe maintenant 🔑",
+    pt: "Entre e mude a sua senha agora 🔑",
+  },
+  currentPasswordWrong: { es: "Tu contraseña actual es incorrecta", en: "Your current password is incorrect", fr: "Ton mot de passe actuel est incorrect", pt: "A sua senha atual está incorreta" },
+  passwordUpdated: { es: "Contraseña actualizada ✅", en: "Password updated ✅", fr: "Mot de passe mis à jour ✅", pt: "Senha atualizada ✅" },
+  languageInvalid: {
+    es: "Idioma no válido. Usa es, en, fr o pt.",
+    en: "Invalid language. Use es, en, fr or pt.",
+    fr: "Langue invalide. Utilise es, en, fr ou pt.",
+    pt: "Idioma inválido. Use es, en, fr ou pt.",
+  },
+  tokenRequired: { es: "Token requerido", en: "Token required", fr: "Jeton requis", pt: "Token obrigatório" },
+  userNotFound: { es: "Usuario no encontrado", en: "User not found", fr: "Utilisateur introuvable", pt: "Usuário não encontrado" },
+  sessionRevoked: { es: "Sesión revocada. Vuelve a entrar.", en: "Session revoked. Please sign in again.", fr: "Session révoquée. Reconnecte-toi.", pt: "Sessão revogada. Entre novamente." },
+  mustChangePassword: {
+    es: "Debes cambiar tu contraseña primero.",
+    en: "You must change your password first.",
+    fr: "Tu dois d'abord changer ton mot de passe.",
+    pt: "Você deve mudar a sua senha primeiro.",
+  },
+  tokenInvalid: { es: "Token inválido o expirado", en: "Invalid or expired token", fr: "Jeton invalide ou expiré", pt: "Token inválido ou expirado" },
+};
+
+function authText(key, language) {
+  const entry = AUTH_TEXT[key] || {};
+  return entry[languageOrDefault(language)] || entry.es || key;
+}
+
+/* Idioma pedido en la petición: body.language válido, o el primer
+ * idioma soportado de Accept-Language, o el respaldo dado. */
+function requestLanguage(req, fallback) {
+  const fromBody = normalizeLanguage(req.body?.language);
+  if (fromBody) return fromBody;
+  const header = String(req.headers?.["accept-language"] || "");
+  for (const part of header.split(",")) {
+    const lang = normalizeLanguage(part.split(";")[0]);
+    if (lang) return lang;
+  }
+  return languageOrDefault(fallback);
 }
 
 /* Contraseña fuerte: mín 8 caracteres, 1 mayúscula, 1 minúscula, 1 número y 1 carácter especial. */
@@ -94,7 +244,6 @@ function isStrongPassword(pw){
     /[0-9]/.test(pw) &&
     /[^A-Za-z0-9]/.test(pw);
 }
-const STRONG_PW_MSG = "La contraseña debe tener mínimo 8 caracteres, 1 mayúscula, 1 minúscula, 1 número y 1 carácter especial";
 
 /* Verifica un JWT y devuelve {id, subscribed, is_admin} o null.
  * Se usa en el middleware de audios (las etiquetas <audio> no envían
@@ -165,10 +314,11 @@ async function trackUserIp(userId, req) {
 }
 
 /* Describe el dispositivo de forma básica a partir del User-Agent. */
-function describeDevice(ua) {
+function describeDevice(ua, language) {
+  const lang = languageOrDefault(language);
   const s = String(ua || "");
   const mobile = /mobile|android|iphone|ipad/i.test(s);
-  let browser = "Navegador desconocido";
+  let browser = { es: "Navegador desconocido", en: "Unknown browser", fr: "Navigateur inconnu", pt: "Navegador desconhecido" }[lang];
   if (/edg/i.test(s)) browser = "Edge";
   else if (/chrome/i.test(s) && !/edg/i.test(s)) browser = "Chrome";
   else if (/safari/i.test(s) && !/chrome/i.test(s)) browser = "Safari";
@@ -180,7 +330,11 @@ function describeDevice(ua) {
   else if (/windows/i.test(s)) os = "Windows";
   else if (/macintosh|mac os/i.test(s)) os = "Mac";
   else if (/linux/i.test(s)) os = "Linux";
-  return `${browser} en ${os || (mobile ? "móvil" : "computadora")}`;
+  const on = { es: "en", en: "on", fr: "sur", pt: "em" }[lang];
+  const fallbackOs = mobile
+    ? { es: "móvil", en: "mobile", fr: "mobile", pt: "celular" }[lang]
+    : { es: "computadora", en: "computer", fr: "ordinateur", pt: "computador" }[lang];
+  return `${browser} ${on} ${os || fallbackOs}`;
 }
 
 /* Alerta de nuevo inicio de sesión por correo (background, no bloquea).
@@ -196,7 +350,7 @@ function notifyNewLogin(row, req) {
     if (!prevIp) return; // primer login registrado: sin alerta
     if (prevIp === ip) return; // misma IP: sin alerta
     const ua = req.headers["user-agent"] || "";
-    const device = describeDevice(ua);
+    const device = describeDevice(ua, row.language);
     // Geo con ciudad para el correo (timeout corto, no bloquea).
     fetch("http://ip-api.com/json/" + encodeURIComponent(ip) + "?fields=country,city,status",
       { signal: AbortSignal.timeout(8000) })
@@ -209,11 +363,12 @@ function notifyNewLogin(row, req) {
           country: j && j.status === "success" ? j.country : null,
           city: j && j.status === "success" ? j.city : null,
           device,
+          language: row.language,
         });
       })
       .catch(() => {
         // Sin geo: igual se envía la alerta con la IP.
-        sendLoginAlertEmail({ to: row.email, name: row.name, ip, device });
+        sendLoginAlertEmail({ to: row.email, name: row.name, ip, device, language: row.language });
       });
   } catch (e) { /* nunca bloquea el login */ }
 }
@@ -222,19 +377,19 @@ function notifyNewLogin(row, req) {
 async function requireAuth(req, res, next) {
   const header = req.headers.authorization || "";
   const token = header.startsWith("Bearer ") ? header.slice(7) : null;
-  if (!token) return res.status(401).json({ error: "Token requerido" });
+  if (!token) return res.status(401).json({ error: authText("tokenRequired", requestLanguage(req)) });
   try {
     const payload = jwt.verify(token, JWT_SECRET());
     const row = await db.get("SELECT * FROM users WHERE id = ?", payload.uid);
-    if (!row) return res.status(401).json({ error: "Usuario no encontrado" });
+    if (!row) return res.status(401).json({ error: authText("userNotFound", requestLanguage(req)) });
     if (row.banned === 1)
-      return res.status(401).json({ error: "Cuenta suspendida permanentemente." });
+      return res.status(401).json({ error: authText("banned", row.language) });
     // Cuenta eliminada (soft-delete 5.1.1(v)): el token viejo ya no vale.
     if (row.deleted_at)
-      return res.status(401).json({ error: "Esta cuenta fue eliminada." });
+      return res.status(401).json({ error: authText("deleted", row.language) });
     // Sesión revocada (token_version cambió, p. ej. al eliminar la cuenta).
     if ((payload.token_version ?? 0) !== (row.token_version || 0))
-      return res.status(401).json({ error: "Sesión revocada. Vuelve a entrar." });
+      return res.status(401).json({ error: authText("sessionRevoked", row.language) });
     // Vencimiento de planes con fecha (manuales): si plan_expires_at ya
     // pasó y NO hay suscripción de PayPal ACTIVA, el plan termina aquí.
     if (row.subscribed === 1 && row.plan_expires_at) {
@@ -256,7 +411,7 @@ async function requireAuth(req, res, next) {
       const allowedPaths = ["/change-password", "/me", "/logout"];
       if (!allowedPaths.includes(req.path)) {
         return res.status(403).json({
-          error: "Debes cambiar tu contraseña primero.",
+          error: authText("mustChangePassword", row.language),
           mustChangePassword: true,
         });
       }
@@ -268,7 +423,7 @@ async function requireAuth(req, res, next) {
     } catch (e) { /* no bloquea la petición */ }
     next();
   } catch (e) {
-    return res.status(401).json({ error: "Token inválido o expirado" });
+    return res.status(401).json({ error: authText("tokenInvalid", requestLanguage(req)) });
   }
 }
 
@@ -295,40 +450,44 @@ async function verifyRecaptcha(token, ip) {
   }
 }
 
-/* POST /api/auth/signup  { name, email, password, recaptchaToken? }
+/* POST /api/auth/signup  { name, email, password, language?, recaptchaToken? }
  * Crea la cuenta SIN verificar. Envía el correo de confirmación
  * (asíncrono, no bloquea). NO devuelve token de sesión: el usuario
- * debe confirmar su correo antes de poder entrar. */
+ * debe confirmar su correo antes de poder entrar.
+ * language opcional (es/en/fr/pt, acepta variantes como 'en-US'):
+ * se guarda en users.language y el correo sale en ese idioma. Un
+ * valor inválido o ausente cae a 'es' (clientes viejos intactos). */
 router.post("/signup", signupLimiter, ah(async (req, res) => {
   const name = String(req.body?.name || "").trim();
   const email = String(req.body?.email || "").trim().toLowerCase();
   const password = String(req.body?.password || "");
+  const language = normalizeLanguage(req.body?.language) || "es";
 
-  if (!name) return res.status(400).json({ error: "El nombre es requerido" });
+  if (!name) return res.status(400).json({ error: authText("nameRequired", language) });
   if (!email || !email.includes("@"))
-    return res.status(400).json({ error: "Correo inválido" });
+    return res.status(400).json({ error: authText("invalidEmail", language) });
   if (!isStrongPassword(password))
-    return res.status(400).json({ error: STRONG_PW_MSG });
+    return res.status(400).json({ error: authText("strongPassword", language) });
 
   // Fecha de nacimiento: formato YYYY-MM-DD válido y 18+ años.
   const birthdate = String(req.body?.birthdate || "").trim();
   const age = calcAge(birthdate);
   if (age < 0)
-    return res.status(400).json({ error: "Fecha de nacimiento inválida" });
+    return res.status(400).json({ error: authText("invalidBirthdate", language) });
   if (age < 18)
-    return res.status(400).json({ error: "Debes tener al menos 18 años para registrarte." });
+    return res.status(400).json({ error: authText("under18", language) });
   if (age > 90)
-    return res.status(400).json({ error: "La edad máxima para registrarse es 90 años." });
+    return res.status(400).json({ error: authText("over90", language) });
 
   // Sexo: M o F, requerido para adaptar contenido y voz.
   const gender = String(req.body?.gender || "").trim().toUpperCase();
   if (gender !== "M" && gender !== "F")
-    return res.status(400).json({ error: "Elige si eres hombre o mujer" });
+    return res.status(400).json({ error: authText("gender", language) });
 
   // País: seleccionado por el usuario en el registro.
   const country = String(req.body?.country || "").trim().slice(0, 80);
   if (!country)
-    return res.status(400).json({ error: "Elige tu país" });
+    return res.status(400).json({ error: authText("country", language) });
 
   // Plataforma: la app la manda ('android' | 'ios'); la web manda 'web' o nada.
   // Se guarda en users.platform para el reporte de descargas por plataforma.
@@ -343,12 +502,12 @@ router.post("/signup", signupLimiter, ah(async (req, res) => {
   // se le muestran en la tienda y en la app); la web SÍ lo exige siempre.
   const acceptedTerms = req.body?.acceptedTerms === true;
   if (!acceptedTerms && platform !== "android" && platform !== "ios")
-    return res.status(400).json({ error: "Debes aceptar los Términos de Servicio y la Política de Privacidad para crear tu cuenta." });
+    return res.status(400).json({ error: authText("terms", language) });
   // Consentimiento de marketing SEPARADO y opcional (correos de saludo).
   const marketingOptIn = req.body?.marketingOptIn === true ? 1 : 0;
 
   const exists = await db.get("SELECT id FROM users WHERE email = ?", email);
-  if (exists) return res.status(409).json({ error: "Ese correo ya está registrado" });
+  if (exists) return res.status(409).json({ error: authText("emailExists", language) });
 
   // reCAPTCHA v2: si está configurado, en la WEB es obligatorio (omitir el
   // token ya no lo salta). La app móvil no puede mostrar el widget y se
@@ -358,9 +517,9 @@ router.post("/signup", signupLimiter, ah(async (req, res) => {
   const recaptchaToken = String(req.body?.recaptchaToken || "").trim();
   if (process.env.RECAPTCHA_SECRET_KEY && platform !== "android" && platform !== "ios") {
     if (!recaptchaToken)
-      return res.status(400).json({ error: "Verifica que no eres un robot 🤖" });
+      return res.status(400).json({ error: authText("recaptcha", language) });
     const human = await verifyRecaptcha(recaptchaToken, getClientIp(req));
-    if (!human) return res.status(400).json({ error: "Verifica que no eres un robot 🤖" });
+    if (!human) return res.status(400).json({ error: authText("recaptcha", language) });
   }
 
   const hash = bcrypt.hashSync(password, 10);
@@ -384,7 +543,7 @@ router.post("/signup", signupLimiter, ah(async (req, res) => {
     }
     if (refUser) referredBy = refUser.id;
   }
-  const info = await db.run("INSERT INTO users (email, name, password_hash, email_verified, verification_token, referred_by, birthdate, gender, country, platform, terms_accepted_at, terms_version, marketing_opt_in, marketing_opt_in_at) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, CASE WHEN ? = 1 THEN datetime('now') ELSE NULL END)", email, name, hash, token, referredBy, birthdate, gender, country, platform, TERMS_VERSION, marketingOptIn, marketingOptIn);
+  const info = await db.run("INSERT INTO users (email, name, password_hash, email_verified, verification_token, referred_by, birthdate, gender, country, platform, terms_accepted_at, terms_version, marketing_opt_in, marketing_opt_in_at, language) VALUES (?, ?, ?, 0, ?, ?, ?, ?, ?, ?, datetime('now'), ?, ?, CASE WHEN ? = 1 THEN datetime('now') ELSE NULL END, ?)", email, name, hash, token, referredBy, birthdate, gender, country, platform, TERMS_VERSION, marketingOptIn, marketingOptIn, language);
   const row = await db.get("SELECT * FROM users WHERE id = ?", info.lastInsertRowid);
   trackUserIp(row.id, req); // registra IP y país (asíncrono)
 
@@ -393,12 +552,13 @@ router.post("/signup", signupLimiter, ah(async (req, res) => {
   // ya no generan RV.
 
   // Correo de verificación (fire-and-forget, no bloquea la respuesta).
-  sendVerificationEmail({ to: email, name, token });
+  sendVerificationEmail({ to: email, name, token, language });
 
   res.status(201).json({
     ok: true,
     email,
-    message: "Te enviamos un link de confirmación a tu correo. Haz clic en el link para activar tu cuenta.",
+    language,
+    message: authText("signupOk", language),
   });
 }));
 
@@ -408,8 +568,8 @@ router.post("/signup", signupLimiter, ah(async (req, res) => {
  * SEGUNDO correo: bienvenida/confirmación. */
 router.get("/verify", ah(async (req, res) => {
   const token = String(req.query.token || "").trim();
-  const page = (title, emoji, text, cta) =>
-    `<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8">` +
+  const page = (title, emoji, text, cta, language) =>
+    `<!DOCTYPE html><html lang="${languageOrDefault(language)}"><head><meta charset="UTF-8">` +
     `<meta name="viewport" content="width=device-width,initial-scale=1.0">` +
     `<title>${title} — Reaviva tu Fe</title>` +
     `<link rel="icon" type="image/png" href="/favicon.png"></head>` +
@@ -425,19 +585,42 @@ router.get("/verify", ah(async (req, res) => {
       : "") +
     `</div></body></html>`;
 
+  // Sin token válido no se conoce al usuario: la página de error va
+  // en el idioma del navegador (Accept-Language) o en español.
+  const browserLang = requestLanguage(req);
+  const VERIFY_TEXT = {
+    invalidTitle: { es: "Link inválido", en: "Invalid link", fr: "Lien invalide", pt: "Link inválido" },
+    invalidText: {
+      es: "Este link de confirmación no es válido. Vuelve a la página e inicia sesión para reenviar el correo de confirmación.",
+      en: "This confirmation link is not valid. Go back to the page and sign in to resend the confirmation email.",
+      fr: "Ce lien de confirmation n'est pas valide. Reviens à la page et connecte-toi pour renvoyer l'e-mail de confirmation.",
+      pt: "Este link de confirmação não é válido. Volte à página e entre para reenviar o e-mail de confirmação.",
+    },
+    usedTitle: { es: "Link inválido o ya usado", en: "Invalid or already used link", fr: "Lien invalide ou déjà utilisé", pt: "Link inválido ou já usado" },
+    usedText: {
+      es: "Este link de confirmación no es válido o ya fue usado. Si ya confirmaste tu cuenta, entra directamente. Si no, inicia sesión para reenviar el correo.",
+      en: "This confirmation link is not valid or was already used. If you already confirmed your account, just sign in. If not, sign in to resend the email.",
+      fr: "Ce lien de confirmation n'est pas valide ou a déjà été utilisé. Si tu as déjà confirmé ton compte, connecte-toi directement. Sinon, connecte-toi pour renvoyer l'e-mail.",
+      pt: "Este link de confirmação não é válido ou já foi usado. Se você já confirmou a sua conta, entre diretamente. Se não, entre para reenviar o e-mail.",
+    },
+    goCta: { es: "Ir a Reaviva tu Fe", en: "Go to Reaviva tu Fe", fr: "Aller à Reaviva tu Fe", pt: "Ir para o Reaviva tu Fe" },
+    okTitle: { es: "¡Cuenta confirmada! 🎉", en: "Account confirmed! 🎉", fr: "Compte confirmé ! 🎉", pt: "Conta confirmada! 🎉" },
+    okCta: { es: "Entrar a mi cuenta", en: "Go to my account", fr: "Accéder à mon compte", pt: "Entrar na minha conta" },
+  };
+  const vt = (key, lang) => VERIFY_TEXT[key][languageOrDefault(lang)] || VERIFY_TEXT[key].es;
   if (!token) {
     return res.status(400).send(page(
-      "Link inválido", "⚠️",
-      "Este link de confirmación no es válido. Vuelve a la página e inicia sesión para reenviar el correo de confirmación.",
-      "Ir a Reaviva tu Fe"
+      vt("invalidTitle", browserLang), "⚠️",
+      vt("invalidText", browserLang),
+      vt("goCta", browserLang), browserLang
     ));
   }
   const row = await db.get("SELECT * FROM users WHERE verification_token = ?", token);
   if (!row) {
     return res.status(400).send(page(
-      "Link inválido o ya usado", "⚠️",
-      "Este link de confirmación no es válido o ya fue usado. Si ya confirmaste tu cuenta, entra directamente. Si no, inicia sesión para reenviar el correo.",
-      "Ir a Reaviva tu Fe"
+      vt("usedTitle", browserLang), "⚠️",
+      vt("usedText", browserLang),
+      vt("goCta", browserLang), browserLang
     ));
   }
   await db.run("UPDATE users SET email_verified = 1, verification_token = NULL WHERE id = ?", row.id);
@@ -454,12 +637,20 @@ router.get("/verify", ah(async (req, res) => {
       }
     } catch (e) { console.error("[afiliado] error:", e.message); }
   }
-  // SEGUNDO correo: bienvenida/confirmación (fire-and-forget).
-  sendWelcomeEmail({ to: row.email, name: row.name });
+  // SEGUNDO correo: bienvenida/confirmación (fire-and-forget), en el
+  // idioma guardado del usuario. La página también.
+  sendWelcomeEmail({ to: row.email, name: row.name, language: row.language });
+  const safeRowName = String(row.name || "").replace(/[<>&"]/g, "");
+  const okText = {
+    es: `Hola ${safeRowName}: tu correo quedó confirmado y tu cuenta ya está activa. Ya puedes entrar con tu correo y tu contraseña. ¡Bienvenido/a a tus 7 días gratis! 💛`,
+    en: `Hello ${safeRowName}: your email is confirmed and your account is now active. You can sign in with your email and password. Welcome to your 7 free days! 💛`,
+    fr: `Bonjour ${safeRowName} : ton adresse e-mail est confirmée et ton compte est maintenant actif. Tu peux te connecter avec ton e-mail et ton mot de passe. Bienvenue pour tes 7 jours gratuits ! 💛`,
+    pt: `Olá ${safeRowName}: o seu e-mail foi confirmado e a sua conta já está ativa. Você já pode entrar com o seu e-mail e a sua senha. Bem-vindo(a) aos seus 7 dias grátis! 💛`,
+  }[languageOrDefault(row.language)];
   res.send(page(
-    "¡Cuenta confirmada! 🎉", "🎉",
-    `Hola ${String(row.name || "").replace(/[<>&"]/g, "")}: tu correo quedó confirmado y tu cuenta ya está activa. Ya puedes entrar con tu correo y tu contraseña. ¡Bienvenido/a a tus 7 días gratis! 💛`,
-    "Entrar a mi cuenta"
+    vt("okTitle", row.language), "🎉",
+    okText,
+    vt("okCta", row.language), row.language
   ));
 }));
 
@@ -481,35 +672,49 @@ function resendAllowed(email) {
   return true;
 }
 
-/* POST /api/auth/resend-verification  { email }
- * Reenvía el correo de confirmación (nuevo token). */
+/* POST /api/auth/resend-verification  { email, language? }
+ * Reenvía el correo de confirmación (nuevo token). El correo sale en
+ * el idioma del body si viene válido, o en el guardado del usuario;
+ * no se persiste nada sin sesión. */
 router.post("/resend-verification", ah(async (req, res) => {
   const email = String(req.body?.email || "").trim().toLowerCase();
+  const language = requestLanguage(req);
   if (!email || !email.includes("@"))
-    return res.status(400).json({ error: "Correo inválido" });
+    return res.status(400).json({ error: authText("invalidEmail", language) });
   const row = await db.get("SELECT * FROM users WHERE email = ?", email);
   // No revelar si el correo existe o no (misma respuesta genérica).
   if (!row) {
-    return res.json({ ok: true, message: "Si ese correo está registrado, te enviamos un nuevo link." });
+    return res.json({ ok: true, message: authText("resendGeneric", language) });
   }
+  const userLang = normalizeLanguage(req.body?.language) || languageOrDefault(row.language);
   if (row.email_verified === 1 || row.is_admin === 1) {
-    return res.json({ ok: true, message: "Tu cuenta ya está confirmada. Ya puedes entrar." });
+    return res.json({ ok: true, message: authText("resendAlready", userLang) });
   }
   if (!resendAllowed(email)) {
-    return res.status(429).json({ error: "Demasiados intentos. Espera una hora e inténtalo de nuevo." });
+    return res.status(429).json({ error: authText("resendTooMany", userLang) });
   }
   const token = newVerificationToken();
   await db.run("UPDATE users SET verification_token = ? WHERE id = ?", token, row.id);
-  sendVerificationEmail({ to: row.email, name: row.name, token });
-  res.json({ ok: true, message: "Te enviamos un nuevo link de confirmación. Revisa tu correo." });
+  sendVerificationEmail({ to: row.email, name: row.name, token, language: userLang });
+  res.json({ ok: true, message: authText("resendOk", userLang) });
 }));
 
-/* POST /api/auth/login  { email, password }
- * Solo entran usuarios con el correo confirmado (el admin no necesita). */
+/* POST /api/auth/login  { email, password, language? }
+ * Solo entran usuarios con el correo confirmado (el admin no necesita).
+ * language opcional = idioma del dispositivo: si viene válido y el
+ * login tiene éxito, actualiza users.language (sin selector manual;
+ * el cliente manda el idioma detectado). Inválido/ausente: se conserva
+ * el guardado (clientes viejos intactos). Nunca se actualiza con
+ * credenciales incorrectas. */
 router.post("/login", loginLimiter, ah(async (req, res) => {
   const email = String(req.body?.email || "").trim().toLowerCase();
   const password = String(req.body?.password || "");
   const ip = getClientIp(req);
+  // Idioma para errores SIN sesión: solo el del body (usar el guardado
+  // revelaría que el correo existe). Tras comprobar la contraseña se
+  // puede usar también el guardado.
+  const bodyLang = normalizeLanguage(req.body?.language);
+  const errorLang = bodyLang || "es";
 
   const row = await db.get("SELECT * FROM users WHERE email = ?", email);
   if (!row || !bcrypt.compareSync(password, row.password_hash)) {
@@ -525,17 +730,18 @@ router.post("/login", loginLimiter, ah(async (req, res) => {
         , row.id);
         console.warn(`[seguridad] cuenta desactivada 48h por 3 intentos fallidos: ${email}`);
         return res.status(403).json({
-          error: "Cuenta desactivada por 48 horas por múltiples intentos fallidos.",
+          error: authText("locked48", errorLang),
           locked: true,
         });
       }
       await db.run("UPDATE users SET failed_logins = ? WHERE id = ?", failedAttempts, row.id);
     }
     return res.status(401).json({
-      error: "Correo o contraseña incorrectos",
+      error: authText("invalidCredentials", errorLang),
       failedAttempts, // el frontend muestra "¿Olvidaste tu contraseña?" al 2do fallo
     });
   }
+  const userLang = bodyLang || languageOrDefault(row.language);
   clearFailedLogins(ip); // login correcto: se limpia el contador de IP
   // Login correcto: se reinicia el contador de fallos del usuario.
   if (row.failed_logins) {
@@ -544,7 +750,7 @@ router.post("/login", loginLimiter, ah(async (req, res) => {
 
   // Cuenta baneada permanentemente: no puede entrar (tokens viejos también invalidados).
   if (row.banned === 1) {
-    return res.status(401).json({ error: "Cuenta suspendida permanentemente." });
+    return res.status(401).json({ error: authText("banned", userLang) });
   }
 
   // Cuenta eliminada (soft-delete): el correo original ya no existe en
@@ -552,13 +758,13 @@ router.post("/login", loginLimiter, ah(async (req, res) => {
   // se da si alguien intenta entrar con el correo de una cuenta borrada
   // que aún figura en la tabla. En cualquier caso, no entra.
   if (row.deleted_at) {
-    return res.status(401).json({ error: "Esta cuenta fue eliminada." });
+    return res.status(401).json({ error: authText("deleted", userLang) });
   }
 
   // Cuenta desactivada por 48h (3 contraseñas incorrectas).
   if (row.locked_until && row.locked_until > new Date().toISOString().slice(0, 19).replace("T", " ")) {
     return res.status(403).json({
-      error: "Cuenta desactivada por 48 horas por múltiples intentos fallidos.",
+      error: authText("locked48", userLang),
       locked: true,
       lockedUntil: row.locked_until,
     });
@@ -567,7 +773,7 @@ router.post("/login", loginLimiter, ah(async (req, res) => {
   // Cuenta deshabilitada por 15 días (3 cambios de contraseña en una semana).
   if (row.disabled_until && row.disabled_until > new Date().toISOString().slice(0, 19).replace("T", " ")) {
     return res.status(403).json({
-      error: "Cuenta deshabilitada por 15 días por seguridad. Tu saldo RV se perdió.",
+      error: authText("disabled15", userLang),
       disabled: true,
       disabledUntil: row.disabled_until,
     });
@@ -575,16 +781,18 @@ router.post("/login", loginLimiter, ah(async (req, res) => {
 
   // Cuenta baneada permanentemente: no puede entrar (tokens viejos también invalidados).
   if (row.banned === 1) {
-    return res.status(401).json({ error: "Cuenta suspendida permanentemente." });
+    return res.status(401).json({ error: authText("banned", userLang) });
   }
 
   if (row.is_admin !== 1 && row.email_verified !== 1) {
     return res.status(403).json({
-      error: "Confirma tu correo antes de entrar. Revisa tu bandeja.",
+      error: authText("needsVerification", userLang),
       needsVerification: true,
     });
   }
 
+  // Idioma del dispositivo: se sincroniza SOLO con login exitoso.
+  if (bodyLang) row.language = bodyLang;
   trackUserIp(row.id, req); // actualiza IP y país (asíncrono)
   notifyNewLogin(row, req); // alerta por correo si la IP cambió (background)
   // Plataforma + última conexión real (last_login_at). last_seen se
@@ -593,8 +801,9 @@ router.post("/login", loginLimiter, ah(async (req, res) => {
   const platformRaw = String(req.body?.platform || "").trim().toLowerCase();
   const platform = ["android", "ios", "web"].includes(platformRaw) ? platformRaw : null;
   try {
-    if (platform) await db.run("UPDATE users SET platform = ?, last_login_at = datetime('now') WHERE id = ?", platform, row.id);
-    else await db.run("UPDATE users SET last_login_at = datetime('now') WHERE id = ?", row.id);
+    await db.run(
+      "UPDATE users SET platform = COALESCE(?, platform), language = ?, last_login_at = datetime('now') WHERE id = ?",
+      platform, languageOrDefault(row.language), row.id);
   } catch (e) { /* no bloquea el login */ }
   // (Sin aviso público cuando el admin se conecta — decisión de Georges:
   // nadie debe saber cuándo el administrador está conectado.)
@@ -616,18 +825,20 @@ function newResetCode() {
   return String(crypto.randomInt(100000, 1000000));
 }
 
-/* POST /api/auth/forgot-password { email }
- * Envía un código temporal de 10 SEGUNDOS al correo del usuario.
- * Rate limit: 3 por hora por IP (evita spam de correos). */
+/* POST /api/auth/forgot-password { email, language? }
+ * Envía un código temporal de 10 SEGUNDOS al correo del usuario, en
+ * el idioma del body si viene válido o en el guardado (sin persistir
+ * nada sin sesión). Rate limit: 3 por hora por IP. */
 router.post("/forgot-password", rateLimit({
   max: 3, windowMs: 60 * 60 * 1000,
   message: "Demasiadas solicitudes. Espera una hora.",
   keyFn: () => "forgot",
 }), ah(async (req, res) => {
   const email = String(req.body?.email || "").trim().toLowerCase();
+  const language = requestLanguage(req);
   if (!email || !email.includes("@"))
-    return res.status(400).json({ error: "Correo inválido" });
-  const row = await db.get("SELECT id, name, email, banned FROM users WHERE email = ?", email);
+    return res.status(400).json({ error: authText("invalidEmail", language) });
+  const row = await db.get("SELECT id, name, email, banned, language FROM users WHERE email = ?", email);
   // Respuesta genérica para no revelar qué correos existen... pero necesitamos
   // el código solo si existe. Si no existe, respondemos ok de todos modos.
   if (row && row.banned !== 1) {
@@ -637,48 +848,47 @@ router.post("/forgot-password", rateLimit({
     await db.run(
       "INSERT INTO password_reset_codes (user_id, code, expires_at) VALUES (?, ?, datetime('now', '+10 seconds'))"
     , row.id, code);
-    // Envía el código por correo (background, no bloquea).
-    const { sendEmail } = require("../email");
-    const html =
-      `<div style="font-family:sans-serif;max-width:480px;margin:0 auto;">` +
-      `<h2>🔑 Tu código temporal</h2>` +
-      `<p>Hola ${String(row.name || "").replace(/[<>&"]/g, "")},</p>` +
-      `<p>Tu código para entrar es:</p>` +
-      `<div style="font-size:2.5rem;font-weight:800;letter-spacing:8px;text-align:center;` +
-      `background:#faf6f1;border-radius:12px;padding:20px;margin:16px 0;">${code}</div>` +
-      `<p><b>⏳ Vence en 10 segundos.</b> Úsalo rápido.</p>` +
-      `<p style="color:#a33;">Si no fuiste tú, ignora este correo y cambia tu contraseña.</p></div>`;
-    sendEmail({ to: row.email, subject: "🔑 Tu código temporal Reaviva tu Fe (10 segundos)", html }).catch(() => {});
+    // Envía el código por correo (background, no bloquea), en el
+    // idioma del dispositivo si vino válido, o en el guardado.
+    sendPasswordResetCodeEmail({
+      to: row.email, name: row.name, code,
+      language: normalizeLanguage(req.body?.language) || row.language,
+    });
     console.log(`[seguridad] código temporal enviado a ${email}`);
   }
   // Siempre responde ok (no revela si el correo existe).
-  res.json({ ok: true, message: "Si el correo existe, te enviamos un código de 10 segundos." });
+  res.json({ ok: true, message: authText("forgotOk", language) });
 }));
 
-/* POST /api/auth/login-with-code { email, code }
+/* POST /api/auth/login-with-code { email, code, language? }
  * Entra con el código temporal de 10 segundos. Devuelve un token en modo
- * "solo cambiar contraseña" (mustChangePassword: true). */
+ * "solo cambiar contraseña" (mustChangePassword: true). Como el login,
+ * sincroniza el idioma del dispositivo si viene válido. */
 router.post("/login-with-code", loginLimiter, ah(async (req, res) => {
   const email = String(req.body?.email || "").trim().toLowerCase();
   const code = String(req.body?.code || "").trim();
-  if (!email || !code) return res.status(400).json({ error: "Correo y código requeridos" });
+  const bodyLang = normalizeLanguage(req.body?.language);
+  const errorLang = bodyLang || "es";
+  if (!email || !code) return res.status(400).json({ error: authText("codeRequired", errorLang) });
 
   const row = await db.get("SELECT * FROM users WHERE email = ?", email);
-  if (!row) return res.status(401).json({ error: "Código inválido o vencido" });
+  if (!row) return res.status(401).json({ error: authText("codeInvalid", errorLang) });
   if (row.banned === 1)
-    return res.status(401).json({ error: "Cuenta suspendida permanentemente." });
+    return res.status(401).json({ error: authText("banned", errorLang) });
 
   const rec = await db.get(
     `SELECT * FROM password_reset_codes
      WHERE user_id = ? AND code = ? AND used = 0 AND expires_at > datetime('now')
      ORDER BY id DESC LIMIT 1`
   , row.id, code);
-  if (!rec) return res.status(401).json({ error: "Código inválido o vencido ⏳" });
+  if (!rec) return res.status(401).json({ error: authText("codeInvalidClock", errorLang) });
 
   await db.run("UPDATE password_reset_codes SET used = 1 WHERE id = ?", rec.id);
   // Limpia el bloqueo de 48h: el usuario demostró ser el dueño del correo.
+  if (bodyLang) row.language = bodyLang;
   try {
-    await db.run("UPDATE users SET failed_logins = 0, locked_until = NULL, last_login_at = datetime('now') WHERE id = ?", row.id);
+    await db.run("UPDATE users SET failed_logins = 0, locked_until = NULL, language = ?, last_login_at = datetime('now') WHERE id = ?",
+      languageOrDefault(row.language), row.id);
   } catch (e) {}
   clearFailedLogins(getClientIp(req));
 
@@ -687,7 +897,7 @@ router.post("/login-with-code", loginLimiter, ah(async (req, res) => {
     token,
     user: publicUser(row),
     mustChangePassword: true,
-    message: "Entra y cambia tu contraseña ahora 🔑",
+    message: authText("codeOk", bodyLang || row.language),
   });
 }));
 
@@ -696,9 +906,10 @@ router.post("/login-with-code", loginLimiter, ah(async (req, res) => {
  * (ya se verificó con el código temporal).
  * REGLA: 3 cambios en 7 días → cuenta deshabilitada 15 días + pierde su RV. */
 router.post("/change-password", requireAuth, ah(async (req, res) => {
+  const lang = languageOrDefault(req.user.language);
   const newPassword = String(req.body?.newPassword || req.body?.new_password || "");
   if (!isStrongPassword(newPassword))
-    return res.status(400).json({ error: STRONG_PW_MSG });
+    return res.status(400).json({ error: authText("strongPassword", lang) });
 
   const userId = req.user.id;
   // Si NO viene del código temporal, debe confirmar la contraseña actual.
@@ -706,7 +917,7 @@ router.post("/change-password", requireAuth, ah(async (req, res) => {
     const current = String(req.body?.currentPassword || req.body?.current_password || "");
     const full = await db.get("SELECT password_hash FROM users WHERE id = ?", userId);
     if (!full || !bcrypt.compareSync(current, full.password_hash))
-      return res.status(401).json({ error: "Tu contraseña actual es incorrecta" });
+      return res.status(401).json({ error: authText("currentPasswordWrong", lang) });
   }
 
   // Límite: 3 cambios en 7 días → deshabilitar 15 días + pierde el RV.
@@ -725,7 +936,7 @@ router.post("/change-password", requireAuth, ah(async (req, res) => {
     await db.run("INSERT INTO password_changes (user_id) VALUES (?)", userId);
     console.warn(`[seguridad] cuenta deshabilitada 15 días por 3 cambios en 7 días: user ${userId} (perdió ${lostRv} RV)`);
     return res.status(403).json({
-      error: "Cuenta deshabilitada por 15 días por seguridad. Tu saldo RV se perdió.",
+      error: authText("disabled15", lang),
       disabled: true,
       lostRv,
     });
@@ -742,7 +953,7 @@ router.post("/change-password", requireAuth, ah(async (req, res) => {
   try {
     await db.run("UPDATE password_reset_codes SET used = 1 WHERE user_id = ? AND used = 0", userId);
   } catch (e) {}
-  res.json({ ok: true, message: "Contraseña actualizada ✅" });
+  res.json({ ok: true, message: authText("passwordUpdated", lang) });
 }));
 
 /* POST /api/auth/delete-account — eliminar la propia cuenta (App Store 5.1.1(v)).
@@ -852,6 +1063,28 @@ router.get("/me", requireAuth, ah(async (req, res) => {
   });
 }));
 
+/* PATCH /api/auth/language { language } (con sesión).
+ * Sincroniza users.language con el idioma del DISPOSITIVO que detecta
+ * el cliente (sin selector manual, corrección de Georges 24 dic 2026):
+ * la app/web lo llama al entrar o cuando cambia el idioma del sistema,
+ * para que los correos del sistema salgan en ese idioma aunque el
+ * usuario no vuelva a hacer login. Acepta variantes ('en-US' → 'en').
+ * Valor inválido o ausente → 400 (aquí sí se rechaza: es una llamada
+ * explícita de sincronización, no un campo opcional de un cliente
+ * viejo). Respuesta: { ok, language, user } con el payload completo. */
+router.patch("/language", requireAuth, ah(async (req, res) => {
+  const language = normalizeLanguage(req.body?.language);
+  if (!language) {
+    return res.status(400).json({
+      error: authText("languageInvalid", req.user.language),
+      supportedLanguages: SUPPORTED_LANGUAGES,
+    });
+  }
+  await db.run("UPDATE users SET language = ? WHERE id = ?", language, req.user.id);
+  req.user.language = language;
+  res.json({ ok: true, language, user: publicUser(req.user) });
+}));
+
 /* POST /api/profile/photo  { photo: "data:image/jpeg;base64,..." }
  * Foto de perfil del usuario (máx 2MB). El frontend la redimensiona
  * a 400x400 antes de subirla. Se guarda en users.photo. */
@@ -913,8 +1146,10 @@ router.post("/profile/bio", requireAuth, ah(async (req, res) => {
 
 /* ---------- Cumplimiento legal (23 dic 2026) ---------- */
 
-function legalPage(title, emoji, text, extraHtml) {
-  return `<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8">` +
+function legalPage(title, emoji, text, extraHtml, language) {
+  const lang = languageOrDefault(language);
+  const goText = { es: "Ir a Reaviva tu Fe", en: "Go to Reaviva tu Fe", fr: "Aller à Reaviva tu Fe", pt: "Ir para o Reaviva tu Fe" }[lang];
+  return `<!DOCTYPE html><html lang="${lang}"><head><meta charset="UTF-8">` +
     `<meta name="viewport" content="width=device-width,initial-scale=1.0">` +
     `<title>${title} — Reaviva tu Fe</title>` +
     `<link rel="icon" type="image/png" href="/favicon.png"></head>` +
@@ -925,7 +1160,7 @@ function legalPage(title, emoji, text, extraHtml) {
     `<h1 style="color:#4a3728;font-size:1.5rem;">${title}</h1>` +
     `<p style="color:#7a6252;line-height:1.6;">${text}</p>` +
     (extraHtml || "") +
-    `<p style="margin-top:24px;"><a href="/" style="color:#c4704f;">Ir a Reaviva tu Fe</a></p>` +
+    `<p style="margin-top:24px;"><a href="/" style="color:#c4704f;">${goText}</a></p>` +
     `</div></body></html>`;
 }
 
@@ -937,29 +1172,75 @@ async function unsubscribeUser(req) {
   const uid = Number(req.query.u || req.body?.u || 0);
   const token = String(req.query.t || req.body?.t || "");
   if (!uid || !token) return null;
-  const row = await db.get("SELECT id, email, deleted_at FROM users WHERE id = ?", uid);
+  const row = await db.get("SELECT id, email, deleted_at, language FROM users WHERE id = ?", uid);
   if (!row || row.deleted_at) return null;
   if (!verifyUnsubscribeToken(row.id, row.email, token)) return null;
   return row;
 }
+/* Textos de la baja en los 4 idiomas (la página va en el idioma
+ * guardado del usuario; enlace inválido: idioma del navegador). */
+const UNSUB_TEXT = {
+  invalidTitle: { es: "Enlace no válido", en: "Invalid link", fr: "Lien invalide", pt: "Link inválido" },
+  invalidText: {
+    es: "Este enlace de baja no es válido. Si quieres dejar de recibir correos de saludo, escríbenos desde la página de contacto.",
+    en: "This unsubscribe link is not valid. If you'd like to stop receiving greeting emails, write to us from the contact page.",
+    fr: "Ce lien de désinscription n'est pas valide. Si tu veux arrêter de recevoir les e-mails de salutation, écris-nous depuis la page de contact.",
+    pt: "Este link de cancelamento não é válido. Se quiser deixar de receber e-mails de saudação, escreva-nos a partir da página de contato.",
+  },
+  invalidShort: {
+    es: "Este enlace de baja no es válido.",
+    en: "This unsubscribe link is not valid.",
+    fr: "Ce lien de désinscription n'est pas valide.",
+    pt: "Este link de cancelamento não é válido.",
+  },
+  confirmTitle: {
+    es: "¿Dejar de recibir correos de saludo?",
+    en: "Stop receiving greeting emails?",
+    fr: "Arrêter de recevoir les e-mails de salutation ?",
+    pt: "Deixar de receber e-mails de saudação?",
+  },
+  confirmText: {
+    es: "Ya no recibirás los correos de saludo y fechas especiales de Reaviva tu Fe. Los correos necesarios de tu cuenta (confirmación, seguridad y avisos de tu plan) seguirán llegando.",
+    en: "You will no longer receive Reaviva tu Fe greeting and special-date emails. The emails your account needs (confirmation, security and plan notices) will keep arriving.",
+    fr: "Tu ne recevras plus les e-mails de salutation et de dates spéciales de Reaviva tu Fe. Les e-mails nécessaires à ton compte (confirmation, sécurité et avis sur ton plan) continueront d'arriver.",
+    pt: "Você não receberá mais os e-mails de saudação e datas especiais do Reaviva tu Fe. Os e-mails necessários da sua conta (confirmação, segurança e avisos do seu plano) continuarão chegando.",
+  },
+  confirmButton: { es: "Sí, darme de baja", en: "Yes, unsubscribe me", fr: "Oui, me désinscrire", pt: "Sim, cancelar a inscrição" },
+  doneTitle: { es: "Listo, te diste de baja 💛", en: "Done, you're unsubscribed 💛", fr: "C'est fait, tu es désinscrit(e) 💛", pt: "Pronto, inscrição cancelada 💛" },
+  doneText: {
+    es: "Ya no recibirás correos de saludo de Reaviva tu Fe. Tu cuenta y tu progreso siguen igual; puedes volver a activar los correos cuando quieras desde tu perfil.",
+    en: "You will no longer receive Reaviva tu Fe greeting emails. Your account and progress stay the same; you can turn the emails back on whenever you like from your profile.",
+    fr: "Tu ne recevras plus les e-mails de salutation de Reaviva tu Fe. Ton compte et ta progression restent les mêmes ; tu peux réactiver les e-mails quand tu veux depuis ton profil.",
+    pt: "Você não receberá mais e-mails de saudação do Reaviva tu Fe. A sua conta e o seu progresso continuam iguais; você pode reativar os e-mails quando quiser a partir do seu perfil.",
+  },
+};
+const ut = (key, lang) => UNSUB_TEXT[key][languageOrDefault(lang)] || UNSUB_TEXT[key].es;
+
 router.get("/unsubscribe", ah(async (req, res) => {
   const row = await unsubscribeUser(req);
-  if (!row) return res.status(400).send(legalPage("Enlace no válido", "⚠️",
-    "Este enlace de baja no es válido. Si quieres dejar de recibir correos de saludo, escríbenos desde la página de contacto."));
+  if (!row) {
+    const lang = requestLanguage(req);
+    return res.status(400).send(legalPage(ut("invalidTitle", lang), "⚠️",
+      ut("invalidText", lang), null, lang));
+  }
   const action = "/api/auth/unsubscribe?u=" + row.id + "&t=" + encodeURIComponent(String(req.query.t || ""));
-  return res.send(legalPage("¿Dejar de recibir correos de saludo?", "💌",
-    "Ya no recibirás los correos de saludo y fechas especiales de Reaviva tu Fe. Los correos necesarios de tu cuenta (confirmación, seguridad y avisos de tu plan) seguirán llegando.",
-    `<form method="POST" action="${action}"><button type="submit" style="display:inline-block;margin-top:16px;background:#c4704f;color:#fff;border:0;cursor:pointer;font-weight:700;padding:14px 34px;border-radius:12px;font-size:1rem;">Sí, darme de baja</button></form>`));
+  return res.send(legalPage(ut("confirmTitle", row.language), "💌",
+    ut("confirmText", row.language),
+    `<form method="POST" action="${action}"><button type="submit" style="display:inline-block;margin-top:16px;background:#c4704f;color:#fff;border:0;cursor:pointer;font-weight:700;padding:14px 34px;border-radius:12px;font-size:1rem;">${ut("confirmButton", row.language)}</button></form>`,
+    row.language));
 }));
 router.post("/unsubscribe", ah(async (req, res) => {
   const row = await unsubscribeUser(req);
-  if (!row) return res.status(400).send(legalPage("Enlace no válido", "⚠️",
-    "Este enlace de baja no es válido."));
+  if (!row) {
+    const lang = requestLanguage(req);
+    return res.status(400).send(legalPage(ut("invalidTitle", lang), "⚠️",
+      ut("invalidShort", lang), null, lang));
+  }
   await db.run(
     "UPDATE users SET email_unsubscribed_at = datetime('now'), marketing_opt_in = 0 WHERE id = ?",
     row.id);
-  return res.send(legalPage("Listo, te diste de baja 💛", "✅",
-    "Ya no recibirás correos de saludo de Reaviva tu Fe. Tu cuenta y tu progreso siguen igual; puedes volver a activar los correos cuando quieras desde tu perfil."));
+  return res.send(legalPage(ut("doneTitle", row.language), "✅",
+    ut("doneText", row.language), null, row.language));
 }));
 
 /* POST /api/auth/marketing-consent { optIn: true|false } (con sesión):
@@ -982,7 +1263,8 @@ router.get("/export-data", requireAuth, ah(async (req, res) => {
     `SELECT id, email, name, birthdate, gender, country, country_code, bio,
             platform, created_at, email_verified, subscribed, plan_type,
             plan_expires_at, credits, terms_accepted_at, terms_version,
-            marketing_opt_in, email_unsubscribed_at, program_start, last_login_at
+            marketing_opt_in, email_unsubscribed_at, program_start, last_login_at,
+            language
      FROM users WHERE id = ?`, req.user.id);
   if (!u) return res.status(404).json({ error: "Usuario no encontrado" });
   const progress = await db.all(
@@ -997,6 +1279,7 @@ router.get("/export-data", requireAuth, ah(async (req, res) => {
       codigoPais: u.country_code, bio: u.bio, plataforma: u.platform,
       registradoEl: u.created_at, correoVerificado: u.email_verified === 1,
       inicioPrograma: u.program_start, ultimoAcceso: u.last_login_at,
+      idioma: languageOrDefault(u.language),
     },
     plan: {
       suscrito: u.subscribed === 1, tipo: u.plan_type,
