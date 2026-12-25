@@ -606,11 +606,14 @@ router.post("/message-templates/remind", requireAdmin, ah(async (req, res) => {
  * mode: 'all' | 'country' | 'selected'. Siempre excluye al admin, a
  * los baneados y a las cuentas eliminadas, y solo incluye correos con
  * formato válido.
- * LEGAL (23 dic 2026): el masivo es correo de saludo/marketing, así
- * que SOLO va a quien dio consentimiento separado (marketing_opt_in)
- * y no se dio de baja (email_unsubscribed_at). Los usuarios antiguos
- * sin opt-in quedan fuera hasta que lo activen en su perfil. */
-const MARKETING_WHERE = "marketing_opt_in = 1 AND email_unsubscribed_at IS NULL AND deleted_at IS NULL";
+ * DECISIÓN DE GEORGES (24 dic 2026): los saludos/plantillas del panel
+ * llegan a TODOS los usuarios activos, incluidos los antiguos sin
+ * consentimiento separado (marketing_opt_in): con la regla anterior
+ * (23 dic) la vista previa de Navidad daba 0 destinatarios. Se sigue
+ * respetando la baja de correos (email_unsubscribed_at: enlace de
+ * baja o desactivación en el perfil) y cada correo lleva su enlace
+ * de baja firmado + List-Unsubscribe one-click. */
+const RECIPIENT_WHERE = "email_unsubscribed_at IS NULL AND deleted_at IS NULL";
 async function resolveRecipients(mode, country, userIds) {
   let rows;
   if (mode === "selected") {
@@ -618,15 +621,15 @@ async function resolveRecipients(mode, country, userIds) {
     if (!ids.length) return { users: [], total: 0, excluidos: 0 };
     const ph = ids.map(() => "?").join(",");
     rows = await db.all(
-      `SELECT id, name, email, country, language FROM users WHERE id IN (${ph}) AND is_admin != 1 AND banned != 1 AND ${MARKETING_WHERE}`
+      `SELECT id, name, email, country, language FROM users WHERE id IN (${ph}) AND is_admin != 1 AND banned != 1 AND ${RECIPIENT_WHERE}`
     , ...ids);
   } else if (mode === "country") {
     const want = normalizeCountry(country);
     if (!want) return { users: [], total: 0, excluidos: 0 };
-    rows = await db.all(`SELECT id, name, email, country, language FROM users WHERE is_admin != 1 AND banned != 1 AND country IS NOT NULL AND ${MARKETING_WHERE}`);
+    rows = await db.all(`SELECT id, name, email, country, language FROM users WHERE is_admin != 1 AND banned != 1 AND country IS NOT NULL AND ${RECIPIENT_WHERE}`);
     rows = rows.filter((r) => normalizeCountry(r.country) === want);
   } else {
-    rows = await db.all(`SELECT id, name, email, country, language FROM users WHERE is_admin != 1 AND banned != 1 AND ${MARKETING_WHERE}`);
+    rows = await db.all(`SELECT id, name, email, country, language FROM users WHERE is_admin != 1 AND banned != 1 AND ${RECIPIENT_WHERE}`);
   }
   const excluidos = (await db.get("SELECT COUNT(*) AS n FROM users WHERE banned = 1 AND is_admin != 1")).n || 0;
   const users = rows.filter((r) => r.email && /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(String(r.email)));
@@ -648,19 +651,19 @@ function bulkEmailHtml(bodyText, unsubUrl, language) {
   const shell = {
     es: { tagline: "30 días para soltar el dolor y recuperar tu paz",
           footer: "Reaviva tu Fe — tu proceso de sanación, un día a la vez 💛",
-          unsub: "Recibes este correo porque aceptaste los correos de saludo de Reaviva tu Fe. ",
+          unsub: "Recibes este correo porque tienes una cuenta en Reaviva tu Fe. ",
           unsubLink: "Darme de baja" },
     en: { tagline: "30 days to let go of the pain and recover your peace",
           footer: "Reaviva tu Fe — your healing journey, one day at a time 💛",
-          unsub: "You're receiving this email because you accepted Reaviva tu Fe greeting emails. ",
+          unsub: "You're receiving this email because you have a Reaviva tu Fe account. ",
           unsubLink: "Unsubscribe" },
     fr: { tagline: "30 jours pour lâcher la douleur et retrouver ta paix",
           footer: "Reaviva tu Fe — ton chemin de guérison, un jour à la fois 💛",
-          unsub: "Tu reçois cet e-mail parce que tu as accepté les e-mails de salutation de Reaviva tu Fe. ",
+          unsub: "Tu reçois cet e-mail parce que tu as un compte Reaviva tu Fe. ",
           unsubLink: "Me désinscrire" },
     pt: { tagline: "30 dias para soltar a dor e recuperar a sua paz",
           footer: "Reaviva tu Fe — o seu processo de cura, um dia de cada vez 💛",
-          unsub: "Você recebe este e-mail porque aceitou os e-mails de saudação do Reaviva tu Fe. ",
+          unsub: "Você recebe este e-mail porque tem uma conta no Reaviva tu Fe. ",
           unsubLink: "Cancelar inscrição" },
   }[lang];
   const safe = String(bodyText || "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
