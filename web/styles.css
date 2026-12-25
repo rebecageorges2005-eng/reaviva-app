@@ -389,6 +389,9 @@ textarea.journal:focus{outline:none;border-color:var(--terra)}
 .system-msg{text-align:center;margin:8px 0}
 .system-msg span{display:inline-block;background:linear-gradient(135deg,#fef3c7,#fde68a);border:1px solid #f59e0b;color:#92400e;font-weight:700;font-size:.85rem;padding:8px 18px;border-radius:999px;box-shadow:0 2px 8px rgba(245,158,11,.25)}
 .comment-avatar{font-size:1.8rem;line-height:1;flex-shrink:0}
+/* Insignia de iniciales sin plan (Carlos → CA, María → MA) */
+.initials-badge{display:inline-flex;align-items:center;justify-content:center;width:40px;height:40px;border-radius:50%;background:linear-gradient(135deg,#b45309,#92400e);color:#fff7ed;font-size:.95rem;font-weight:800;letter-spacing:.04em;line-height:1;flex-shrink:0}
+.initials-badge-sm{width:36px;height:36px;font-size:.85rem}
 .comment-photo{width:40px;height:40px;border-radius:50%;object-fit:cover;display:block}
 .comment-body{flex:1;min-width:0}
 .comment-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-bottom:6px}

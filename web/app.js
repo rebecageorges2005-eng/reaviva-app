@@ -310,9 +310,11 @@ async function showOnlineList(){
     const usuarios = j.usuarios || [];
     if(title) title.textContent = usuarios.length > 0 ? `🟢 ${usuarios.length} en línea` : `🔴 Nadie en línea`;
     list.innerHTML = usuarios.length ? usuarios.map(u => {
-      const av = (u.foto && String(u.foto).startsWith("data:image/"))
-        ? `<img src="${esc(u.foto)}" class="online-avatar-img" alt="">`
-        : esc(u.avatar || "💛");
+      const av = (u.con_plan === false && u.iniciales)
+        ? `<span class="initials-badge initials-badge-sm">${esc(u.iniciales)}</span>`
+        : (u.foto && String(u.foto).startsWith("data:image/"))
+          ? `<img src="${esc(u.foto)}" class="online-avatar-img" alt="">`
+          : esc(u.avatar || "💛");
       return `<div class="online-user"${u.uid ? ` onclick="openUserProfile(${Number(u.uid)})" style="cursor:pointer" title="Ver perfil"` : ""}><span class="online-avatar">${av}</span><b>${esc(u.nombre)}</b><span class="online-dot">🟢</span></div>`;
     }).join("") : `<p style="text-align:center;color:var(--cocoa-soft)">No hay nadie en línea ahora mismo.<br>¡Vuelve en un rato! 💛</p>`;
   }catch(e){
@@ -3134,18 +3136,27 @@ function renderProgreso(){
 /* HTML de un mensaje del chat grupal.
  * Se reutiliza en la vista completa (#panel-comunidad) y en la ventanita flotante.
  * Efecto lateral: actualiza communityUsers para abrir DMs al hacer clic en un usuario. */
+/* Insignia de iniciales (24 dic 2026): quien no tiene plan lleva junto a
+ * su nombre ("Guest") un círculo con las dos primeras letras de su nombre
+ * (Carlos → CA, María → MA). Con plan: foto/avatar de siempre. */
+function communityAvatarHtml(u){
+  if(u && u.con_plan === false && u.iniciales){
+    return `<span class="initials-badge" aria-label="${esc(u.iniciales)}">${esc(u.iniciales)}</span>`;
+  }
+  if(u && u.foto && String(u.foto).startsWith("data:image/")){
+    return `<img src="${esc(u.foto)}" class="comment-photo" alt="">`;
+  }
+  return esc((u && u.avatar) || "💛");
+}
 function communityMsgHtml(c){
   // Mensaje de sistema (ej. "👑 El administrador se ha conectado"):
   // banner centrado, sin avatar ni acciones.
   if(c.msg_type === "system"){
     return `<div class="system-msg"><span>${esc(c.texto)}</span></div>`;
   }
-  if(c.uid) communityUsers[c.uid] = { nombre: c.nombre, foto: c.foto, avatar: c.avatar };
-  // Sin plan → "Guest" + foto; con plan → nombre real + foto.
-  // La foto viene validada del servidor (data:image/...); esc() la protege.
-  const avatar = (c.foto && String(c.foto).startsWith("data:image/"))
-    ? `<img src="${esc(c.foto)}" class="comment-photo" alt="">`
-    : esc(c.avatar || "💛");
+  if(c.uid) communityUsers[c.uid] = { nombre: c.nombre, foto: c.foto, avatar: c.avatar, iniciales: c.iniciales, con_plan: c.con_plan };
+  // Sin plan → "Guest" + insignia de dos letras; con plan → foto/avatar.
+  const avatar = communityAvatarHtml(c);
   // Si el mensaje empieza con #Tema, se resalta en color acento.
   const [tag, resto] = splitTopicTag(c.texto);
   let body;
@@ -3457,7 +3468,7 @@ async function toggleHiddenMsgs(){
     const items = j.ocultos || [];
     list.innerHTML = items.map(m => `
       <div class="comment-card hidden-card" data-msg-id="${Number(m.id)}">
-        <div class="comment-avatar">${m.foto ? `<img src="${esc(m.foto)}" alt="">` : esc(m.avatar || "💛")}</div>
+        <div class="comment-avatar">${communityAvatarHtml(m)}</div>
         <div class="comment-body">
           <div class="comment-head"><b>${esc(m.nombre || "Guest")}</b><span>${esc(m.fecha)}</span>
             <button class="hide-msg-btn" title="Volver a mostrar" onclick="unhideCommunityMsg(${Number(m.id)})">👁️‍🗨️</button>
