@@ -929,28 +929,125 @@ async function doMustChangePassword(){
 
 /* ---------- reCAPTCHA v2 ("No soy un robot") en el registro ----------
  * La site key se obtiene de GET /api/config. Si no hay key configurada,
- * el formulario funciona SIN captcha (no bloquea). */
+ * el formulario funciona SIN captcha (no bloquea).
+ * 24 dic 2026: la CSP bloqueaba el script/iframe de Google y el widget
+ * nunca aparecía, pero el servidor sí exigía el token: el usuario real
+ * quedaba atrapado. Corregida la CSP (api/security.js) y aquí el widget
+ * ya no falla en silencio: se ve "cargando", si Google no carga se prueba
+ * el dominio alternativo recaptcha.net, y si tampoco, se muestra el
+ * motivo con botón de reintento y salida para navegadores internos
+ * (Instagram/Facebook), sin saltarse la verificación anti-bots. */
 let recaptchaWidgetId = null;
-async function initRecaptcha(){
-  try{
-    const r = await fetch("/api/config");
-    const j = await r.json();
-    if(!j.recaptchaSiteKey) return; // sin captcha configurado
-    window.RECAPTCHA_SITE_KEY = j.recaptchaSiteKey;
-    const s = document.createElement("script");
-    s.src = "https://www.google.com/recaptcha/api.js?onload=onRecaptchaLoad&render=explicit";
-    s.async = true; s.defer = true;
-    document.head.appendChild(s);
-  }catch(e){ /* sin captcha: el registro sigue funcionando */ }
+let recaptchaState = "idle"; // idle|loading|ready|failed|unconfigured
+let recaptchaInitPromise = null;
+const RECAPTCHA_TEXTS = {
+  loading: { es: "Cargando la verificación «No soy un robot»…", en: "Loading the \u201cI\u2019m not a robot\u201d check\u2026", fr: "Chargement de la v\u00e9rification \u00ab Je ne suis pas un robot \u00bb\u2026", pt: "Carregando a verifica\u00e7\u00e3o \u201cN\u00e3o sou um rob\u00f4\u201d\u2026" },
+  mark: { es: "Marca la casilla «No soy un robot» 🤖", en: "Please tick the \u201cI\u2019m not a robot\u201d box 🤖", fr: "Coche la case \u00ab Je ne suis pas un robot \u00bb 🤖", pt: "Marque a caixa \u201cN\u00e3o sou um rob\u00f4\u201d 🤖" },
+  expired: { es: "La verificación venció. Marca la casilla otra vez 🤖", en: "The check expired. Please tick the box again 🤖", fr: "La v\u00e9rification a expir\u00e9. Coche la case \u00e0 nouveau 🤖", pt: "A verifica\u00e7\u00e3o expirou. Marque a caixa novamente 🤖" },
+  failed: { es: "No pudimos cargar la verificación «No soy un robot». Revisa tu conexión y toca Reintentar.", en: "We couldn\u2019t load the \u201cI\u2019m not a robot\u201d check. Check your connection and tap Retry.", fr: "Impossible de charger la v\u00e9rification \u00ab Je ne suis pas un robot \u00bb. V\u00e9rifie ta connexion et touche R\u00e9essayer.", pt: "N\u00e3o foi poss\u00edvel carregar a verifica\u00e7\u00e3o \u201cN\u00e3o sou um rob\u00f4\u201d. Verifique sua conex\u00e3o e toque em Tentar novamente." },
+  inApp: { es: "Parece que estás dentro de Instagram/Facebook y ese navegador a veces bloquea la verificación. Toca los tres puntos (⋯) y elige «Abrir en el navegador», o copia el enlace y ábrelo en Chrome/Safari.", en: "You seem to be inside Instagram/Facebook, whose browser sometimes blocks this check. Tap the three dots (\u22ef) and choose \u201cOpen in browser\u201d, or copy the link and open it in Chrome/Safari.", fr: "Tu sembles \u00eatre dans Instagram/Facebook, dont le navigateur bloque parfois cette v\u00e9rification. Touche les trois points (\u22ef) et choisis \u00ab Ouvrir dans le navigateur \u00bb, ou copie le lien et ouvre-le dans Chrome/Safari.", pt: "Parece que voc\u00ea est\u00e1 dentro do Instagram/Facebook, cujo navegador \u00e0s vezes bloqueia esta verifica\u00e7\u00e3o. Toque nos tr\u00eas pontos (\u22ef) e escolha \u201cAbrir no navegador\u201d, ou copie o link e abra no Chrome/Safari." },
+  retry: { es: "Reintentar", en: "Retry", fr: "R\u00e9essayer", pt: "Tentar novamente" },
+  copy: { es: "Copiar enlace", en: "Copy link", fr: "Copier le lien", pt: "Copiar link" },
+  copied: { es: "Enlace copiado ✅ Ábrelo en Chrome o Safari para registrarte.", en: "Link copied ✅ Open it in Chrome or Safari to sign up.", fr: "Lien copi\u00e9 ✅ Ouvre-le dans Chrome ou Safari pour t\u2019inscrire.", pt: "Link copiado ✅ Abra no Chrome ou Safari para se cadastrar." }
+};
+function recaptchaText(key){
+  const lang = (typeof getLang === "function" ? getLang() : "es");
+  const row = RECAPTCHA_TEXTS[key] || {};
+  return row[lang] || row.es || "";
 }
-/* Callback global que llama el script de Google al cargar. */
-function onRecaptchaLoad(){
-  try{
-    const box = $("#recaptcha-box");
-    if(box && window.grecaptcha && window.RECAPTCHA_SITE_KEY){
-      recaptchaWidgetId = grecaptcha.render(box, { sitekey: window.RECAPTCHA_SITE_KEY });
+function isInAppBrowser(){
+  return /Instagram|FBAN|FBAV|FB_IAB|Messenger|Line\//i.test(navigator.userAgent || "");
+}
+function setRecaptchaStatus(kind){
+  const box = $("#recaptcha-status");
+  if(!box) return;
+  box.innerHTML = "";
+  if(!kind) return;
+  const p = document.createElement("p");
+  p.style.cssText = "margin:6px 0;font-size:.88rem;text-align:center";
+  p.textContent = recaptchaText(kind);
+  box.appendChild(p);
+  if(kind === "failed"){
+    if(isInAppBrowser()){
+      const hint = document.createElement("p");
+      hint.style.cssText = "margin:6px 0;font-size:.88rem;text-align:center";
+      hint.textContent = recaptchaText("inApp");
+      box.appendChild(hint);
     }
-  }catch(e){ recaptchaWidgetId = null; }
+    const row = document.createElement("div");
+    row.style.cssText = "display:flex;gap:8px;justify-content:center;flex-wrap:wrap;margin:6px 0";
+    const retry = document.createElement("button");
+    retry.type = "button"; retry.className = "btn btn-ghost"; retry.textContent = recaptchaText("retry");
+    retry.addEventListener("click", ()=>{ initRecaptcha(true); });
+    row.appendChild(retry);
+    const copy = document.createElement("button");
+    copy.type = "button"; copy.className = "btn btn-ghost"; copy.textContent = recaptchaText("copy");
+    copy.addEventListener("click", async ()=>{
+      const url = location.origin + "/";
+      try{ await navigator.clipboard.writeText(url); p.textContent = recaptchaText("copied"); }
+      catch(e){ p.textContent = url; }
+    });
+    row.appendChild(copy);
+    box.appendChild(row);
+  }
+}
+function renderRecaptcha(){
+  const box = $("#recaptcha-box");
+  if(!box || !window.grecaptcha || !window.RECAPTCHA_SITE_KEY) throw new Error("recaptcha no disponible");
+  box.innerHTML = "";
+  recaptchaWidgetId = grecaptcha.render(box, {
+    sitekey: window.RECAPTCHA_SITE_KEY,
+    size: (window.innerWidth && window.innerWidth < 360) ? "compact" : "normal",
+    callback: ()=> setRecaptchaStatus(null),
+    "expired-callback": ()=> setRecaptchaStatus("expired"),
+    "error-callback": ()=>{ recaptchaState = "failed"; setRecaptchaStatus("failed"); }
+  });
+  recaptchaState = "ready";
+  setRecaptchaStatus(null);
+}
+function loadRecaptchaScript(host){
+  return new Promise((resolve, reject)=>{
+    if(window.grecaptcha && window.grecaptcha.render) return resolve();
+    let done = false;
+    const timer = setTimeout(()=>{ if(!done){ done = true; reject(new Error("timeout")); } }, 9000);
+    window.onRecaptchaLoad = ()=>{
+      if(done) return; done = true; clearTimeout(timer); resolve();
+    };
+    const s = document.createElement("script");
+    s.src = "https://" + host + "/recaptcha/api.js?onload=onRecaptchaLoad&render=explicit";
+    s.async = true; s.defer = true;
+    s.onerror = ()=>{ if(!done){ done = true; clearTimeout(timer); reject(new Error("script bloqueado")); } };
+    document.head.appendChild(s);
+  });
+}
+async function initRecaptcha(force){
+  if(recaptchaState === "ready" && !force) return true;
+  if(recaptchaState === "loading" && recaptchaInitPromise) return recaptchaInitPromise;
+  recaptchaState = "loading";
+  setRecaptchaStatus("loading");
+  recaptchaInitPromise = (async ()=>{
+    try{
+      if(!window.RECAPTCHA_SITE_KEY){
+        let j = null;
+        for(let i = 0; i < 2 && !j; i++){
+          try{ const r = await fetch("/api/config"); j = await r.json(); }
+          catch(e){ if(i === 0) await new Promise(res=>setTimeout(res, 1200)); }
+        }
+        if(!j) throw new Error("sin config");
+        if(!j.recaptchaSiteKey){ recaptchaState = "unconfigured"; setRecaptchaStatus(null); return true; }
+        window.RECAPTCHA_SITE_KEY = j.recaptchaSiteKey;
+      }
+      try{ await loadRecaptchaScript("www.google.com"); }
+      catch(e){ await loadRecaptchaScript("www.recaptcha.net"); }
+      renderRecaptcha();
+      return true;
+    }catch(e){
+      recaptchaState = "failed"; recaptchaWidgetId = null;
+      setRecaptchaStatus("failed");
+      return false;
+    }finally{ recaptchaInitPromise = null; }
+  })();
+  return recaptchaInitPromise;
 }
 function getRecaptchaToken(){
   try{
@@ -959,6 +1056,26 @@ function getRecaptchaToken(){
     }
   }catch(e){}
   return null;
+}
+/* Antes de enviar el registro: devuelve el token, null si no hay captcha
+ * configurado, o false si la verificación es obligatoria y aún no está
+ * lista/marcada (con el motivo ya visible para el usuario). */
+async function ensureRecaptchaToken(errBox){
+  if(recaptchaState === "unconfigured") return null;
+  if(recaptchaState !== "ready") await initRecaptcha(recaptchaState === "failed");
+  if(recaptchaState === "unconfigured") return null;
+  if(recaptchaState !== "ready"){
+    errBox.textContent = recaptchaText("failed");
+    const box = $("#recaptcha-box"); if(box) box.scrollIntoView({ behavior: "smooth", block: "center" });
+    return false;
+  }
+  const token = getRecaptchaToken();
+  if(!token){
+    errBox.textContent = recaptchaText("mark");
+    const box = $("#recaptcha-box"); if(box) box.scrollIntoView({ behavior: "smooth", block: "center" });
+    return false;
+  }
+  return token;
 }
 
 /* ---------- fecha de nacimiento en el registro (18+) ---------- */
@@ -1065,12 +1182,11 @@ async function doSignup(ev){
     errBox.textContent = "Acepta los Términos de Servicio y la Política de Privacidad para crear tu cuenta."; return;
   }
   const marketingOptIn = $("#signup-marketing") ? $("#signup-marketing").checked : false;
-  // Si el captcha está visible, exigir que lo marquen.
-  let recaptchaToken = null;
-  if(recaptchaWidgetId !== null){
-    recaptchaToken = getRecaptchaToken();
-    if(!recaptchaToken){ errBox.textContent = "Marca la casilla «No soy un robot» 🤖"; return; }
-  }
+  // Verificación anti-bots: obligatoria en web si está configurada.
+  // Si el widget no cargó, se muestra el motivo y el reintento en vez de
+  // enviar el registro a un rechazo del servidor sin explicación.
+  const recaptchaToken = await ensureRecaptchaToken(errBox);
+  if(recaptchaToken === false) return;
   errBox.textContent = "Creando tu cuenta…";
   try{
     const r = await fetch("/api/auth/signup", {
@@ -1079,7 +1195,12 @@ async function doSignup(ev){
       body: JSON.stringify({ name, email, password, birthdate, gender, country, recaptchaToken, platform: "web", language: (typeof getLang === "function" ? getLang() : "es"), acceptedTerms, marketingOptIn, referred_by: localStorage.getItem("reaviva_ref") || null })
     });
     const j = await r.json();
-    if(!r.ok){ errBox.textContent = j.error || "No se pudo crear la cuenta. Inténtalo de nuevo."; return; }
+    if(!r.ok){
+      errBox.textContent = j.error || "No se pudo crear la cuenta. Inténtalo de nuevo.";
+      // Token vencido o ya usado: dejar la casilla lista para marcarla otra vez.
+      try{ if(recaptchaWidgetId !== null && window.grecaptcha) grecaptcha.reset(recaptchaWidgetId); }catch(e){}
+      return;
+    }
     // La cuenta se crea SIN verificar: no se entra a la app hasta confirmar el correo.
     try{ if(recaptchaWidgetId !== null && window.grecaptcha) grecaptcha.reset(recaptchaWidgetId); }catch(e){}
     showVerifyEmail(j.email || email);
