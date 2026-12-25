@@ -55,13 +55,18 @@ tr.clickable:hover{background:var(--sand)}
 .community-scroll::-webkit-scrollbar-thumb{background:#d8c9b8;border-radius:4px}
 .community-scroll::-webkit-scrollbar-track{background:transparent}
 @media (max-width:640px){.community-scroll{max-height:60vh}}
-/* Scroll propio para CADA sección del panel */
-.scroll-box{max-height:340px;overflow-y:auto;overscroll-behavior:contain;padding:6px;border:1px solid var(--hatch-widget-border,#e8ded2);border-radius:12px;background:rgba(255,255,255,.35);scrollbar-width:thin}
+/* Scroll propio para CADA sección del panel: ninguna lista larga
+ * (historial de envíos, usuarios, cancelaciones…) abre la página. */
+.scroll-box{max-height:340px;overflow-y:auto;overflow-x:auto;overscroll-behavior:contain;padding:6px;border:1px solid var(--hatch-widget-border,#e8ded2);border-radius:12px;background:rgba(255,255,255,.35);scrollbar-width:thin}
 .scroll-box::-webkit-scrollbar{width:8px}
 .scroll-box::-webkit-scrollbar-thumb{background:#d8c9b8;border-radius:4px}
 .scroll-box::-webkit-scrollbar-track{background:transparent}
 .scroll-box.tall{max-height:340px}
 .scroll-box.small{max-height:230px}
+/* Historial de envíos masivos: altura fija con scroll siempre visible,
+ * para que al acumularse envíos no se abra muy grande la página. */
+.scroll-box.historial{max-height:210px;overflow-y:scroll}
+@media (max-width:640px){.scroll-box{max-height:55vh}.scroll-box.small,.scroll-box.historial{max-height:200px}}
 .scroll-box table{width:100%}
 .scroll-box thead th{position:sticky;top:0;background:#fff;z-index:1}
 .live-dot{display:inline-block;width:8px;height:8px;border-radius:50%;background:#22c55e;margin-right:5px;animation:livePulse 1.6s infinite}
@@ -804,7 +809,7 @@ async function render(){
       '<span id="bulk-result" style="font-size:.85rem"></span>'+
       '<div id="bulk-preview" style="margin-top:10px"></div>'+
       '<h4 style="margin-top:18px">📜 Historial de envíos masivos</h4>'+
-      '<div id="bulk-log" class="scroll-box small"><p style="color:var(--cocoa-soft)">Cargando…</p></div>'+
+      '<div id="bulk-log" class="scroll-box historial"><p style="color:var(--cocoa-soft)">Cargando…</p></div>'+
       '</div>'+
       '<h2 class="sec">❌ Cancelaciones y mensajes de regreso</h2>'+
       '<div class="block">'+
@@ -828,13 +833,13 @@ async function render(){
       '<select id="pa-gender" class="field" style="max-width:150px"><option value="M">👨 Voz hombre</option><option value="F">👩 Voz mujer</option></select>'+
       '<input id="pa-file" type="file" accept="audio/mpeg,.mp3" class="field" style="max-width:260px">'+
       '<button class="btn" onclick="uploadProgramAudio()">⬆️ Subir audio</button></div>'+
-      '<span id="pa-msg" style="font-size:.85rem"></span><div id="pa-list" style="margin-top:10px"></div>'+
+      '<span id="pa-msg" style="font-size:.85rem"></span><div id="pa-list" class="scroll-box small" style="margin-top:10px"></div>'+
       '<h4 style="margin-top:18px">🧠 Preguntas extra para los tests de progreso</h4>'+
       '<p style="font-size:.85rem;color:var(--cocoa-soft);margin-bottom:10px">Se agregan a los tests de progreso de TODOS los usuarios (cada 3 días en la Fase 1 y al cierre de cada ciclo semanal en la Fase 2; máximo 10 en total).</p>'+
       '<div style="display:flex;gap:8px;flex-wrap:wrap"><input id="pq-text" class="field" placeholder="Escribe la pregunta…" maxlength="300" style="flex:1;min-width:200px">'+
       '<select id="pq-kind" class="field" style="max-width:170px"><option value="scale">🔢 Escala 1–5</option><option value="open">✍️ Respuesta abierta</option></select>'+
       '<button class="btn" onclick="addProgramQuestion()">➕ Agregar</button></div>'+
-      '<div id="pq-list" style="margin-top:10px"></div></div>'+
+      '<div id="pq-list" class="scroll-box small" style="margin-top:10px"></div></div>'+
       '<h2 class="sec">🔑 Cambiar contraseña</h2>'+
       '<div class="block"><p style="font-size:.85rem;color:var(--cocoa-soft);margin-bottom:10px">Actualiza tu contraseña de administrador. Como verificación se pide tu contraseña actual o tu código de acceso admin.</p>'+
       '<input id="pw-current" type="password" class="field" placeholder="Contraseña actual o código de admin" autocomplete="current-password">'+
@@ -1949,11 +1954,11 @@ async function loadLinkPub(){
       '<div id="lp-users-box" style="display:none;margin-bottom:10px">'+
         '<input id="lp-user-search" class="field" placeholder="🔎 Buscar usuario por nombre o correo…" oninput="lpRenderUserResults()">'+
         '<div id="lp-user-results" style="max-height:180px;overflow-y:auto;margin-top:6px"></div>'+
-        '<div id="lp-user-selected" style="margin-top:6px"></div>'+
+        '<div id="lp-user-selected" style="margin-top:6px;max-height:120px;overflow-y:auto"></div>'+
       '</div>'+
       '<div style="margin-bottom:8px;font-size:.9rem"><b>Países</b> <span style="color:var(--cocoa-soft)">(solo países con usuarios registrados)</span><br>'+
       '<label style="margin-right:12px"><input type="checkbox" id="lp-all-countries" checked onchange="lpCountriesToggle()"> Todos los países</label>'+
-      '<span id="lp-countries-box" style="display:none">'+(countries||'<span style="color:var(--cocoa-soft)">Sin países registrados aún.</span>')+'</span></div>'+
+      '<div id="lp-countries-box" class="scroll-box small" style="display:none;margin-top:6px">'+(countries||'<span style="color:var(--cocoa-soft)">Sin países registrados aún.</span>')+'</div></div>'+
       '<div style="margin-bottom:12px;font-size:.9rem"><b>Sexo</b><br>'+
       '<select id="lp-gender" class="field" style="max-width:240px"><option value="">👥 Todos</option><option value="M">👨 Solo hombres (M)</option><option value="F">👩 Solo mujeres (F)</option></select></div>'+
       '<button class="btn" onclick="publishLinkPub()">📤 Publicar link</button> <span id="lp-msg" style="font-size:.88rem"></span>'+
