@@ -258,15 +258,22 @@ function securityHeaders(req, res, next) {
   res.setHeader("X-Frame-Options", "SAMEORIGIN");
   res.setHeader("X-XSS-Protection", "1; mode=block");
   res.setHeader("Referrer-Policy", "strict-origin-when-cross-origin");
-  // CSP básico que no rompe la app (sin CDNs externos en el frontend).
+  // CSP básico que no rompe la app. OJO (24 dic 2026): el registro web usa
+  // reCAPTCHA v2 de Google, que carga su script desde google.com/gstatic.com
+  // (o recaptcha.net como dominio alternativo) y muestra la casilla en un
+  // iframe de google.com. Sin estas excepciones acotadas por ruta, el
+  // navegador bloqueaba el widget en silencio: el usuario real no veía
+  // ninguna casilla y el servidor rechazaba el registro por falta de token
+  // («Verifica que no eres un robot» sin forma de comprobarlo).
   res.setHeader(
     "Content-Security-Policy",
     "default-src 'self'; " +
-    "script-src 'self' 'unsafe-inline'; " +
-    "style-src 'self' 'unsafe-inline'; " +
+    "script-src 'self' 'unsafe-inline' https://www.google.com/recaptcha/ https://www.gstatic.com/recaptcha/ https://www.recaptcha.net/recaptcha/; " +
+    "style-src 'self' 'unsafe-inline' https://www.gstatic.com/recaptcha/; " +
     "img-src 'self' data: https:; " +
     "media-src 'self' data: blob: https:; " +
-    "connect-src 'self' https://ip-api.com; " +
+    "connect-src 'self' https://ip-api.com https://www.google.com/recaptcha/ https://www.recaptcha.net/recaptcha/; " +
+    "frame-src https://www.google.com/recaptcha/ https://recaptcha.google.com/recaptcha/ https://www.recaptcha.net/recaptcha/; " +
     "frame-ancestors 'self';"
   );
   next();
