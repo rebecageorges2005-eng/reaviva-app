@@ -4,7 +4,10 @@
  *   POST /api/community  → publicar comentario (con validación anti-spam)
  *
  * Regla de visualización: usuarios CON plan → INICIALES (ej. "MG · MX") + foto de perfil;
- * usuarios SIN plan → "Guest" + foto de perfil. NUNCA se exponen nombres reales,
+ * usuarios SIN plan → "Guest" + insignia con las DOS PRIMERAS LETRAS de su
+ * nombre (Carlos → CA, María → MA; decisión de Georges, 24 dic 2026; antes
+ * pensó M/F por género y lo corrigió a iniciales). Sin plan no se manda su
+ * foto. NUNCA se exponen nombres reales,
  * email ni IP. El uid del autor se incluye para permitir mensajes privados
  * (solo usuarios autenticados; no revela identidad). El admin ve la identidad
  * real en /api/admin/community (routes/admin.js), que no cambia.
@@ -37,6 +40,37 @@ function avatarFor(userId) {
 
 /* Iniciales del nombre en mayúsculas: "María González" → "MG", "Pedro" → "PE".
  * En el chat grupal NUNCA se muestran nombres reales. */
+/* Dos primeras letras del primer nombre, sin acentos: "Carlos" → "CA",
+ * "María José" → "MA", "Ángela" → "AN". Insignia de quien no tiene plan. */
+function inicialesDosLetras(nombre) {
+  const primero = String(nombre || "").trim().split(/\s+/)[0] || "";
+  const letras = primero
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^A-Za-z]/g, "");
+  return letras ? letras.slice(0, 2).toUpperCase() : "??";
+}
+
+/* Identidad pública en comunidad: con plan/admin → nombre actual
+ * (iniciales+país o apodo) + foto/avatar; sin plan → "Guest" + insignia
+ * de dos letras y SIN foto. Campos nuevos: iniciales y con_plan. */
+function identidadComunidad(u) {
+  const paid = u.subscribed === 1 || u.is_admin === 1;
+  const pais = String(u.country_code || "").toUpperCase();
+  const nombre = u.is_admin === 1
+    ? (u.chat_alias || "Guest007")
+    : (paid
+      ? (pais ? iniciales(u.name) + " · " + pais : iniciales(u.name))
+      : "Guest");
+  return {
+    nombre,
+    foto: paid && u.photo && String(u.photo).startsWith("data:image/") ? u.photo : null,
+    avatar: avatarFor(u.id),
+    iniciales: paid ? null : inicialesDosLetras(u.name),
+    con_plan: paid,
+  };
+}
+
 function iniciales(nombre) {
   const partes = String(nombre || "").trim().split(/\s+/).filter(Boolean);
   if (partes.length >= 2) {
@@ -92,22 +126,7 @@ async function onlineUsers(readerId) {
        FROM online_users o JOIN users u ON u.id = o.user_id
        WHERE o.last_seen > ?${blockedFilter} ORDER BY o.last_seen DESC LIMIT 100`
     , ...args);
-    return rows.map((u) => {
-      const paid = u.subscribed === 1 || u.is_admin === 1;
-      const pais = String(u.country_code || "").toUpperCase();
-      // El admin participa con su apodo (chat_alias); sin apodo → "Guest007".
-      // NUNCA se muestra el nombre real del admin en el chat.
-      const nombre = u.is_admin === 1
-        ? (u.chat_alias || "Guest007")
-        : (paid
-          ? (pais ? iniciales(u.name) + " · " + pais : iniciales(u.name))
-          : "Guest");
-      return {
-        nombre,
-        foto: (u.photo && String(u.photo).startsWith("data:image/")) ? u.photo : null,
-        avatar: avatarFor(u.id),
-      };
-    });
+    return rows.map((u) => identidadComunidad(u));
   } catch (e) { return []; }
 }
 
@@ -272,18 +291,10 @@ router.get("/", requireAuth, ah(async (req, res) => {
     onlineCount: await onlineCount(),
     comentarios: rows.map((c) => {
       // Regla de visualización: con plan → INICIALES nombre + país (ej. "MG · MX") + foto;
-      // sin plan → "Guest" + foto. NUNCA: nombres reales, email o IP.
-      // El uid (id interno del autor) se expone solo a usuarios autenticados
-      // para permitir abrir mensajes privados al hacer clic; no revela identidad.
-      const paid = c.subscribed === 1 || c.is_admin === 1;
-      const pais = String(c.country_code || "").toUpperCase();
-      // El admin participa con su apodo (chat_alias); sin apodo → "Guest007".
-      // NUNCA se muestra el nombre real del admin en el chat.
-      const nombre = c.is_admin === 1
-        ? (c.chat_alias || "Guest007")
-        : (paid
-          ? (pais ? iniciales(c.name) + " · " + pais : iniciales(c.name))
-          : "Guest");
+      // sin plan → "Guest" + insignia de dos letras, sin foto.
+      // NUNCA: nombres reales, email o IP. El uid se expone solo a usuarios
+      // autenticados para abrir mensajes privados; no revela identidad.
+      const identidad = identidadComunidad({ ...c, id: c.user_id });
       // Foto temporal: a los 30 segundos se "elimina".
       let texto = c.text;
       let fotoMsg = null;
@@ -306,9 +317,11 @@ router.get("/", requireAuth, ah(async (req, res) => {
         uid: c.user_id,
         texto,
         fecha: fechaCorta(c.created_at),
-        nombre,
-        foto: c.photo || null,
-        avatar: avatarFor(c.user_id), // emoji de respaldo si no tiene foto
+        nombre: identidad.nombre,
+        foto: identidad.foto,
+        avatar: identidad.avatar, // emoji de respaldo si no tiene foto
+        iniciales: identidad.iniciales, // dos letras, solo sin plan
+        con_plan: identidad.con_plan,
         msg_type: tipo,
         promo: Number(c.is_promo) === 1,
         repost: Number(c.is_repost) === 1,
@@ -595,20 +608,16 @@ router.get("/hidden", requireAuth, ah(async (req, res) => {
     , u.id);
   res.json({
     ocultos: rows.map((c) => {
-      const paid = c.subscribed === 1 || c.is_admin === 1;
-      const pais = String(c.country_code || "").toUpperCase();
-      const nombre = c.is_admin === 1
-        ? (c.chat_alias || "Guest007")
-        : (paid
-          ? (pais ? iniciales(c.name) + " · " + pais : iniciales(c.name))
-          : "Guest");
+      const identidad = identidadComunidad({ ...c, id: c.user_id });
       return {
         id: c.id,
         texto: c.msg_type === "photo" ? "📷 Foto" : c.text,
         fecha: fechaCorta(c.created_at),
-        nombre,
-        foto: c.photo || null,
-        avatar: avatarFor(c.user_id),
+        nombre: identidad.nombre,
+        foto: identidad.foto,
+        avatar: identidad.avatar,
+        iniciales: identidad.iniciales,
+        con_plan: identidad.con_plan,
       };
     }),
   });
@@ -651,4 +660,4 @@ router.post("/heartbeat", requireAuth, ah(async (req, res) => {
   res.json({ chatTimeLeft: Math.max(0, CHAT_FREE_SECONDS - used) });
 }));
 
-module.exports = { router, avatarFor, validarTexto, chatAccess, CHAT_FREE_SECONDS, processDueReposts };
+module.exports = { router, avatarFor, validarTexto, chatAccess, CHAT_FREE_SECONDS, processDueReposts, inicialesDosLetras, identidadComunidad };
