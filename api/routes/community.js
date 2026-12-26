@@ -29,6 +29,7 @@ const {
   getRV,
 } = require("../spam");
 const { verifyLinks, mensajeBloqueo } = require("../linkverify");
+const { notifyCommunityMessage } = require("../message-push");
 
 const router = express.Router();
 
@@ -551,6 +552,7 @@ router.post("/", requireAuth, ah(async (req, res) => {
     }
   }
 
+  notifyCommunityMessage(req.user.id).catch(() => {});
   res.status(201).json({ ok: true, id: Number(r.lastInsertRowid), promo: isPromo === 1, rv: req.user.is_admin === 1 ? -1 : await getRV(req.user.id) });
 }));
 
