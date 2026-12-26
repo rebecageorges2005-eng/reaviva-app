@@ -52,6 +52,7 @@ const path = require("path");
 const db = require("./db");
 const { sendDailyProgressEmail, sendRenewalReminderEmail } = require("./email");
 const { languageOrDefault } = require("./language");
+const { sendExpoPush } = require("./push");
 
 const TZ = "America/La_Paz";
 const SITE_URL = (process.env.SITE_URL || "https://www.reavivaapp.com").replace(/\/$/, "");
@@ -290,6 +291,12 @@ function buildNotification(user, doneDays, todayKey, titles) {
     streak,
     title,
     body: lines.join("\n"),
+    /* Push al dispositivo (26 dic 2026): texto corto, sin URL en el
+     * cuerpo; el toque abre el día del programa en la app. */
+    pushBody: task.title
+      ? `${t.tarea}: “${task.title}”. ${t.closing}`
+      : `${t.dia} ${t.closing}`,
+    pushUrl: `/(app)/dia/${programDay}`,
   };
 }
 
@@ -308,6 +315,64 @@ async function ensureTable() {
   )`);
   await db.exec(`CREATE INDEX IF NOT EXISTS idx_user_notifications_user
     ON user_notifications(user_id, read_at)`);
+  /* Push diario (26 dic 2026): push_sent_at marca que el aviso ya
+   * subió al dispositivo; si queda NULL (sin token aún o Expo sin
+   * credenciales), un re-disparo el mismo día reintenta SOLO el
+   * push, sin duplicar correo ni banner. */
+  const cols = await db.all("PRAGMA table_info(user_notifications)");
+  if (!cols.some((c) => c.name === "push_sent_at")) {
+    await db.exec("ALTER TABLE user_notifications ADD COLUMN push_sent_at TEXT");
+  }
+  await db.exec(`CREATE TABLE IF NOT EXISTS push_tokens (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL REFERENCES users(id),
+    token TEXT NOT NULL,
+    platform TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (datetime('now')),
+    updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE(user_id, token)
+  )`);
+}
+
+/* Envía el push de la tarea diaria a los dispositivos del usuario.
+ * Devuelve true si Expo aceptó al menos un ticket (o si no hay
+ * tokens válidos que reintentar hoy se deja push_sent_at en NULL:
+ * el usuario puede instalar la app y registrar token más tarde).
+ * Nunca lanza: un fallo de push no tumba correo ni banner. */
+async function sendDailyPush(user, notif, notificationId, summary, opts = {}) {
+  try {
+    const rows = await db.all(
+      "SELECT token FROM push_tokens WHERE user_id = ?", user.id);
+    if (!rows.length) return false;
+    const r = await sendExpoPush(rows.map((row) => ({
+      to: row.token,
+      title: notif.title,
+      body: notif.pushBody,
+      data: { url: notif.pushUrl, programDay: notif.programDay, dayKey: notif.dayKey },
+    })), opts);
+    summary.pushed += r.sent;
+    summary.pushFailed += r.failed;
+    for (const dead of r.deadTokens) {
+      await db.run("DELETE FROM push_tokens WHERE token = ?", dead);
+    }
+    if (r.errors.length) {
+      summary.failures.push({
+        userId: user.id,
+        reason: "push:" + [...new Set(r.errors.map((e) => e.code))].join(","),
+      });
+    }
+    if (r.sent > 0 && notificationId) {
+      await db.run(
+        "UPDATE user_notifications SET push_sent_at = datetime('now') WHERE id = ?",
+        notificationId);
+      return true;
+    }
+    return false;
+  } catch (e) {
+    summary.pushFailed++;
+    summary.failures.push({ userId: user.id, reason: "push:" + e.message });
+    return false;
+  }
 }
 
 /* Genera el aviso del día para todos los destinatarios elegibles.
@@ -337,7 +402,8 @@ async function generateDailyNotifications(opts = {}) {
   );
   const summary = {
     dayKey: todayKey, total: users.length,
-    generated: 0, emailed: 0, skipped: 0, failures: [],
+    generated: 0, emailed: 0, pushed: 0, pushFailed: 0,
+    skipped: 0, failures: [],
   };
   for (const user of users) {
     try {
@@ -349,9 +415,18 @@ async function generateDailyNotifications(opts = {}) {
        * se generaría. El UNIQUE(user_id, day_key) queda como
        * red de seguridad ante dos disparos simultáneos. */
       const existing = await db.get(
-        "SELECT id FROM user_notifications WHERE user_id = ? AND day_key = ?",
+        "SELECT id, push_sent_at FROM user_notifications WHERE user_id = ? AND day_key = ?",
         user.id, todayKey);
-      if (existing) { summary.skipped++; continue; }
+      if (existing) {
+        summary.skipped++;
+        /* El aviso ya existe (correo/banner no se duplican), pero si
+         * el push aún no salió —sin token en su momento o Expo sin
+         * credenciales— este re-disparo lo intenta. */
+        if (!existing.push_sent_at && !opts.dryRun) {
+          await sendDailyPush(user, notif, existing.id, summary, opts);
+        }
+        continue;
+      }
       if (opts.dryRun) { summary.generated++; continue; }
       const r = await db.run(
         `INSERT OR IGNORE INTO user_notifications
@@ -369,6 +444,11 @@ async function generateDailyNotifications(opts = {}) {
       });
       if (sent && sent.sent) summary.emailed++;
       else summary.failures.push({ userId: user.id, reason: "email:" + (sent ? sent.reason : "desconocido") });
+      /* Push al dispositivo (26 dic 2026), mismo aviso del día. */
+      const created = await db.get(
+        "SELECT id FROM user_notifications WHERE user_id = ? AND day_key = ?",
+        user.id, todayKey);
+      await sendDailyPush(user, notif, created && created.id, summary, opts);
     } catch (e) {
       summary.failures.push({ userId: user.id, reason: e.message });
     }

@@ -265,6 +265,23 @@ async function migrate() {
       );
       CREATE INDEX IF NOT EXISTS idx_user_notifications_user ON user_notifications(user_id, read_at);
     `);
+    /* Push de la tarea diaria (26 dic 2026): tokens Expo del
+     * dispositivo + marca de push enviado por aviso. */
+    await db.exec(`
+      CREATE TABLE IF NOT EXISTS push_tokens (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        user_id INTEGER NOT NULL REFERENCES users(id),
+        token TEXT NOT NULL,
+        platform TEXT NOT NULL,
+        created_at TEXT NOT NULL DEFAULT (datetime('now')),
+        updated_at TEXT NOT NULL DEFAULT (datetime('now')),
+        UNIQUE(user_id, token)
+      );
+    `);
+    const notifCols = await tableCols("user_notifications");
+    if (!notifCols.includes("push_sent_at")) {
+      await db.exec("ALTER TABLE user_notifications ADD COLUMN push_sent_at TEXT");
+    }
     console.log("[db] migración: tabla user_notifications lista");
   } catch (e) {
     console.error("[db] migración user_notifications:", e.message);
