@@ -34,6 +34,7 @@ const { requireAuth } = require("./auth");
 const { getPlanType, displayProfile, billingAccess } = require("../plan");
 const { checkMessage, detectSpam } = require("../spam");
 const { isBlockedBetween, blockDirection } = require("./blocks");
+const { notifyPrivateMessage } = require("../message-push");
 
 /* Bloqueo de usuario (guideline 1.2): si hay bloqueo en cualquier
  * sentido entre remitente y destinatario, no se puede enviar nada
@@ -227,6 +228,7 @@ function fechaCorta(iso) {
       `INSERT INTO private_messages (from_user_id, to_user_id, text, expires_at)
        VALUES (?, ?, ?, datetime('now', '+48 hours'))`
     , req.user.id, toId, text);
+  notifyPrivateMessage(req.user.id, toId).catch(() => {});
   res.status(201).json({ ok: true, id: info.lastInsertRowid });
 }));
 
@@ -272,6 +274,7 @@ router.post("/voice", requireAuth, ah(async (req, res) => {
       `INSERT INTO private_messages (from_user_id, to_user_id, text, msg_type, audio_data, expires_at)
        VALUES (?, ?, '', 'voice', ?, datetime('now', '+48 hours'))`
     , req.user.id, toId, audioFinal);
+  notifyPrivateMessage(req.user.id, toId).catch(() => {});
   res.status(201).json({ ok: true, id: info.lastInsertRowid });
 }));
 
@@ -316,6 +319,7 @@ router.post("/photo", requireAuth, ah(async (req, res) => {
       `INSERT INTO private_messages (from_user_id, to_user_id, text, msg_type, file_data, file_name, expires_at)
        VALUES (?, ?, '', 'photo', ?, 'foto', datetime('now', '+48 hours'))`
     , req.user.id, toId, photo);
+  notifyPrivateMessage(req.user.id, toId).catch(() => {});
   res.status(201).json({ ok: true, id: info.lastInsertRowid });
 }));
 
@@ -384,6 +388,7 @@ router.post("/file", requireAuth, ah(async (req, res) => {
       `INSERT INTO private_messages (from_user_id, to_user_id, text, msg_type, file_data, file_name, file_size, expires_at)
        VALUES (?, ?, '', 'file', ?, ?, ?, datetime('now', '+48 hours'))`
     , req.user.id, toId, file, fileName, bytesAprox);
+  notifyPrivateMessage(req.user.id, toId).catch(() => {});
   res.status(201).json({ ok: true, id: info.lastInsertRowid });
 }));
 
@@ -414,6 +419,7 @@ router.post("/:uid/video-call", requireAuth, ah(async (req, res) => {
     `INSERT INTO private_messages (from_user_id, to_user_id, text, msg_type, expires_at)
      VALUES (?, ?, ?, 'video-invite', datetime('now', '+48 hours'))`
   , req.user.id, other, roomUrl);
+  notifyPrivateMessage(req.user.id, other).catch(() => {});
   res.json({ ok: true, roomUrl });
 }));
 
