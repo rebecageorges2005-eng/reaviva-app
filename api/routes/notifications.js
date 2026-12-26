@@ -12,8 +12,8 @@
  *        existente para no mostrar todo el historial como nuevo.
  *   POST /api/notifications/community/read → marca la comunidad leída
  *   POST /api/notifications/push-token   → guarda el token push del
- *        dispositivo (preparado para Firebase/Expo; el envío real
- *        requiere el proyecto Firebase de Georges, aún pendiente)
+ *        dispositivo (Expo Push; el aviso diario lo envía a las
+ *        8:00 am America/La_Paz vía exp.host → FCM/APNs)
  *   POST /api/admin/daily-notifications  → generar el aviso del día
  *        (SOLO admin; lo dispara el cron externo del agente principal.
  *        Body opcional: { "dayKey": "YYYY-MM-DD" } para reponer un día
@@ -140,10 +140,12 @@ router.post("/community/read", requireAuth, ah(async (req, res) => {
   res.json({ ok: true, community: 0 });
 }));
 
-/* Guarda el token push del dispositivo. Aún no se envía nada con él:
- * falta el proyecto Firebase (lo crea Georges) + credenciales en el
- * servidor. Dejarlo registrado permite activar el envío sin tocar
- * las apps ya instaladas cuando eso exista. */
+/* Guarda el token push del dispositivo (26 dic 2026: proyecto
+ * Firebase «reaviva-tu-fe» creado; la app registra su token de Expo
+ * Push Service y el aviso diario se envía vía exp.host → FCM/APNs,
+ * ver api/push.js). Un mismo dispositivo que cambia de cuenta pasa
+ * a ser solo de la cuenta actual: se borra el token de otros
+ * usuarios para no mandarle el aviso de otra persona. */
 router.post("/push-token", requireAuth, ah(async (req, res) => {
   await ensureBadgeTables();
   const token = String((req.body && req.body.token) || "").trim();
@@ -151,6 +153,9 @@ router.post("/push-token", requireAuth, ah(async (req, res) => {
   if (!token || token.length > 512 || !["ios", "android", "web"].includes(platform)) {
     return res.status(400).json({ error: "Token o plataforma no válidos." });
   }
+  await db.run(
+    "DELETE FROM push_tokens WHERE token = ? AND user_id != ?",
+    token, req.user.id);
   await db.run(
     `INSERT INTO push_tokens (user_id, token, platform, updated_at)
      VALUES (?, ?, ?, datetime('now'))
@@ -182,6 +187,7 @@ adminRouter.post("/daily-notifications", requireAuth, ah(async (req, res) => {
   const summary = await generateDailyNotifications({ dayKey });
   console.log(`[daily-notifications] día ${summary.dayKey}: ` +
     `${summary.generated} generados, ${summary.emailed} correos, ` +
+    `${summary.pushed || 0} push, ` +
     `${summary.skipped} ya tenían aviso, ${summary.failures.length} fallos`);
   res.json({ ok: true, ...summary });
 }));
